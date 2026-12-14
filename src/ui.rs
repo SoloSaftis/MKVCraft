@@ -1155,11 +1155,12 @@ impl App {
                 .add_enabled(!busy, egui::Button::new("Firmware"))
                 .clicked()
             {
-                if self.testing() || self.disc.is_some() {
+                if self.testing() {
                     self.tools.open = true;
                 } else {
                     self.firmware_window = Some(crate::drive_tools::launch(
                         self.drives.get(self.drive_index),
+                        self.disc.is_some(),
                     ));
                 }
             }
@@ -2624,6 +2625,12 @@ impl eframe::App for App {
                 self.message = Some(("DriveCraft".into(), reason));
             }
         }
+        // Exercise the same full-window layout without issuing device operations.
+        if self.tools.open {
+            self.tools.show(ui, None, true, &mut self.report);
+            self.handle_screenshot(&ctx);
+            return;
+        }
         // eframe captures the root surface. Render the same chat layout directly
         // for --view chat --screenshot, without opening a second native window.
         if self.screenshot.is_some() && self.benchmark.lock().unwrap().capture(ui) {
@@ -2711,14 +2718,6 @@ impl eframe::App for App {
         }
         self.settings_window(&ctx);
         self.dialogs(&ctx);
-        // Embedded views (screenshots, UI tests or an open source) are offline only.
-        self.tools.show(
-            &ctx,
-            self.drives.get(self.drive_index),
-            idle && self.disc.is_none(),
-            true,
-            &mut self.report,
-        );
         for a in actions {
             self.act(a, &ctx);
         }

@@ -1,6 +1,6 @@
 # <img src="packaging/mkvcraft.png" width="42" alt=""> MKVCraft
 
-[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
+[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.2) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
@@ -103,15 +103,15 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-Download one [MKVCraft 0.4.1 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.1) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
+Download one [MKVCraft 0.4.2 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.2) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
 
 | Distribution | Download | Install from the download directory |
 | --- | --- | --- |
-| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft_0.4.1-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.1-1_amd64.deb` |
-| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft-0.4.1-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.1-1.x86_64.rpm` |
-| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft-0.4.1-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.1-1-x86_64.pkg.tar.zst` |
+| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft_0.4.2-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.2-1_amd64.deb` |
+| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft-0.4.2-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.2-1.x86_64.rpm` |
+| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft-0.4.2-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.2-1-x86_64.pkg.tar.zst` |
 
-The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
+The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
@@ -119,7 +119,7 @@ Linux includes native DriveCraft file checks and the SG_IO backend. Live LibreDr
 
 ## Firmware
 
-[DriveCraft setup and testing](docs/DRIVECRAFT.md) covers the native Rust engine in 0.4.0. Open **Firmware** to choose a package or back up a recognized drive. No external flasher or tool ZIP is required. Production writes remain locked pending physical qualification.
+[DriveCraft setup and testing](docs/DRIVECRAFT.md) covers the native Rust engine. Open **Firmware → My drive** for an automatic recommendation. The window uses the full available width, with the report beside the recommendation on desktop screens and below it on narrow screens. **Library** lists reviewed revisions for your model. **Maintenance** provides offline checks and backups. No external flasher or tool ZIP is required. Production writes remain locked pending physical qualification.
 
 **Keep the installed firmware if LibreDrive works.** LibreDrive support and UHD reading are separate capabilities. Before considering an update, check the current [MakeMKV SDF data](https://forum.makemkv.com/forum/viewtopic.php?f=19&t=39869) and try a UHD disc you are authorized to back up.
 
@@ -127,7 +127,9 @@ MKVCraft limits targets to 58 OEM packages across 12 Pioneer model IDs. The [rev
 
 The desktop offers changes only for a physical drive reporting an explicit unsupported status with matching hardware evidence. Enabled, already listed and uncertain states block changes, as do downgrades and cross-model images. The same policy applies to the compatibility check before any write. General MCP catalogue results are documentation, not device-specific instructions.
 
-Start with **Firmware → Run offline safety tests**. The diagnostic uses synthetic drives. It does not perform an update or prove that a particular device can be flashed. Drive information depends on an optional supported installation of the diagnostic utility. Missing or unrecognized evidence blocks updates.
+Start with **Firmware → Maintenance → Run offline safety tests**. The diagnostic uses synthetic drives. It does not perform an update or prove that a particular device can be flashed. Drive information depends on an optional supported installation of the diagnostic utility. Missing or unrecognized evidence blocks updates.
+
+Linux checks the installed model and revision against the catalogue automatically. A listed revision is a reference, not proof of live status. Only a confirmed unsupported drive with complete evidence can receive a suggested change. Windows can preview the closest eligible higher revision if the exact reviewed package is available.
 
 Only use the firmware feature when necessary. Changing firmware can disable features or permanently damage a drive. The native transfer workflow requires qualified hardware, a matching OEM image, stable AC power, an empty drive, a verified backup and fresh explicit confirmation. Never disconnect the drive or switch off power during installation. Firmware binaries and helper programs are not distributed here. Catalogue metadata and its MIT license are in the firmware directory.
 
@@ -135,7 +137,7 @@ Only use the firmware feature when necessary. Changing firmware can disable feat
 
 **Download UHD library** may transfer approximately 1.5 GB from the publisher. Only reviewed packages are saved. Allow 150 MB for those files. You can also import a [publisher archive](https://github.com/freemkv/marketing/blob/main/scripts/firmware-release.md) with the MCP firmware_import tool. Each TAR must match the size and SHA-256 in the built-in catalogue. An interrupted import can leave verified files behind. A checksum match alone cannot establish safety for a particular drive.
 
-To use a local library from a checkout or portable copy, place the packages in **firmware/imported** beside **firmware/catalog.tsv** under the project or executable directory. Otherwise the app uses per-user storage. When a change is eligible, use **Choose library folder** to select a different directory. Keep the published TAR filenames intact.
+To use a local library from a checkout or portable copy, place the packages in **firmware/imported** beside **firmware/catalog.tsv** under the project or executable directory. Otherwise the app uses per-user storage. In **Library**, use **Choose library folder** to select a different directory. Keep the published TAR filenames intact.
 
 ## Development
 

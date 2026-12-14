@@ -1,6 +1,6 @@
 # Set up MKVCraft on a Linux PC
 
-**For educational purposes only.** This guide covers the local public and Personal 0.4.1 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) but lacks verified live LibreDrive evidence. Production writes are locked.
+**For educational purposes only.** This guide covers the local public and Personal 0.4.2 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) but lacks verified live LibreDrive evidence. Production writes are locked.
 
 ## Paste this into Codex
 
@@ -19,14 +19,14 @@ your-folder/
 │   ├── docs/
 │   ├── packaging/setup_linux.py
 │   └── installers/Linux/
-│       ├── mkvcraft_0.4.1-1_amd64.deb
+│       ├── mkvcraft_0.4.2-1_amd64.deb
 │       └── SHA256SUMS
 └── MKVCraft-internal/
     ├── AGENTS.md
     ├── HANDOVER.md
     └── Local/
         ├── My Versions/Linux/
-        │   ├── mkvcraft-personal_0.4.1-1_amd64.deb
+        │   ├── mkvcraft-personal_0.4.2-1_amd64.deb
         │   └── SHA256SUMS
         ├── Development/              (for rebuilding Personal)
         └── Firmware/                 (for rebuilding or verifying the archive)
@@ -39,7 +39,7 @@ Copying both whole folders works. For a smaller transfer include the files shown
 
 Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu install `python3 binutils libxkbcommon-x11-0`. On Fedora or Arch use `python3 binutils libxkbcommon-x11` or `python binutils libxkbcommon-x11` respectively. The X11 keyboard library is necessary for X11 sessions and the X11 fallback on Wayland. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
 
-1. Compare package hashes against trusted originals. Use the [v0.4.1 release manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/SHA256SUMS.txt) for the public packages and an independent trusted backup for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
+1. Compare package hashes against trusted originals. Use the [v0.4.2 release manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/SHA256SUMS.txt) for the public packages and an independent trusted backup for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
 2. From the parent folder run the following commands in order. Stop on any failure.
 
 ```sh
@@ -56,9 +56,9 @@ For a full transfer add `--verify-library` to the check command. This hashes eve
 
 The [setup script](../packaging/setup_linux.py) reads the fixed DEB payloads on compatible distributions, checks SHA-256 and runs offline diagnostics before installation. No package scripts run. Files go under `~/.local`, without sudo. An identical re-run leaves installed files alone. A conflicting file stops installation. Use one installation method per edition. For system packages follow the [distribution guide](../README.md#linux-installation) with the matching package name.
 
-The current setup also runs a full read of each staged executable to check the benchmark engine. This never opens a drive. Use the current DEB for the per-user method even on Fedora and Arch. For native system installs use the RPM on Fedora or the Arch package on CachyOS. Use the matching 0.4.1 package from each edition and allow the package manager to resolve current distribution dependencies. Avoid mixing system and per-user installations.
+The current setup also runs a full read of each staged executable to check the benchmark engine. This never opens a drive. Use the current DEB for the per-user method even on Fedora and Arch. For native system installs use the RPM on Fedora or the Arch package on CachyOS. Use the matching 0.4.2 package from each edition and allow the package manager to resolve current distribution dependencies. Avoid mixing system and per-user installations.
 
-For recovery from 0.4.1, close both apps and follow the removal instructions below. Restore the 0.4.0 packages and their original manifests from your backup. Use `--previous` with the check and install commands. The setup helper never silently picks an older package.
+For recovery from 0.4.2, close both apps and follow the removal instructions below. Restore the 0.4.1 packages and their original manifests from your backup. Use `--v041` with the check and install commands. The setup helper never silently picks an older package.
 
 ## Verify on this PC
 
@@ -68,7 +68,7 @@ For recovery from 0.4.1, close both apps and follow the removal instructions bel
 "$HOME/.local/bin/mkvcraft-personal" --firmware-search
 ```
 
-- Expect 19 simulated checks per edition. Personal should report 849 records in 15 manufacturer groups and 58 reviewed packages. In **Firmware**, use **My drive** or search by manufacturer or model. A file hash can identify a blocked archive item. Never change a working drive on the basis of a match.
+- Expect 19 simulated checks per edition. Personal should report 849 records in 15 manufacturer groups and 58 reviewed packages. Open **Firmware → My drive** for the automatic model and revision check. Linux displays the matching catalogue reference when unique and keeps the installed firmware when live evidence is unavailable. Search the Personal inventory under **Library**. A file hash can identify a blocked archive item. Never change a working drive on the basis of a match.
 - Open **MKVCraft** and **MKVCraft Personal** from the menu, one at a time. If the menu needs refreshing, launch the absolute paths above without arguments. The installer does not edit your shell profile. On a custom XDG desktop, check that `~/.local/share/applications` is searched. Use `desktop-file-validate` from desktop-file-utils for launcher errors.
 - Open **Benchmark** and test a large local file. Confirm that the separate window responds and a completed result appears after reopening. See [Drive benchmark](../README.md#drive-benchmark) for disc tests.
 - Confirm the file chooser opens. Export a short authorized video to an empty folder and verify playback and selected tracks. For a missing drive check `lsblk`, the enclosure and permissions on `/dev/sr*`. Try a mounted folder. Do not use root or grant everyone write access to a device.
@@ -82,7 +82,7 @@ For a Wayland-only check, launch `env -u DISPLAY "$HOME/.local/bin/mkvcraft"` in
 
 ## If you have only GitHub
 
-For a system installation use the [DEB, RPM or Arch package](../README.md#linux-installation). For per-user public setup, place the [public DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft_0.4.1-1_amd64.deb) and the [v0.4.1 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/SHA256SUMS.txt) in `installers/Linux`. Save the manifest there as `SHA256SUMS`. Add `--edition public` to both setup commands. Leave out `--verify-library` for a public-only installation. Use `--legacy` only when restoring v0.3.0 with its original manifest. Alternatively [build from source](MAINTENANCE.md).
+For a system installation use the [DEB, RPM or Arch package](../README.md#linux-installation). For per-user public setup, place the [public DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft_0.4.2-1_amd64.deb) and the [v0.4.2 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/SHA256SUMS.txt) in `installers/Linux`. Save the manifest there as `SHA256SUMS`. Add `--edition public` to both setup commands. Leave out `--verify-library` for a public-only installation. Use `--legacy` only when restoring v0.3.0 with its original manifest. Alternatively [build from source](MAINTENANCE.md).
 
 If you moved an existing database from Windows, follow [Disc keys and KEYDB.cfg setup](keys/README.md) to select its Linux path.
 

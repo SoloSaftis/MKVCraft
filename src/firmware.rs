@@ -684,21 +684,29 @@ fn require_power() -> Result<()> {
 
 /// A firmware source is always bound to a particular reviewed catalogue entry.
 pub enum Selection {
-    File(PathBuf),
+    File(PathBuf, Image),
     Embedded(Image),
 }
 
 impl Selection {
     fn read(self) -> Result<(Image, Vec<u8>)> {
-        let data = match self {
-            Self::File(path) => bounded(&path, MAX)?,
-            Self::Embedded(image) => bundled()
-                .find(|b| b.hash == image.hash && b.name == image.name)
-                .ok_or("The embedded package is unavailable.")?
-                .data
-                .to_vec(),
+        let (data, expected) = match self {
+            Self::File(path, image) => (bounded(&path, MAX)?, image),
+            Self::Embedded(image) => (
+                bundled()
+                    .find(|b| b.hash == image.hash && b.name == image.name)
+                    .ok_or("The embedded package is unavailable.")?
+                    .data
+                    .to_vec(),
+                image,
+            ),
         };
         let image = inspect(&data)?;
+        if image != expected {
+            return Err(
+                "Package differs from the recommended revision. No change was made.".into(),
+            );
+        }
         Ok((image, data))
     }
 }
@@ -737,7 +745,7 @@ pub fn check_file(path: &Path) -> Result<Image> {
     inspect(&bounded(path, MAX)?)
 }
 
-/// Personal chooses the smallest reviewed forward revision. Never break a tie by filename.
+/// Choose the smallest reviewed forward revision. Never break a tie by filename.
 pub fn automatic_target(drive: &Drive, report: &Libre) -> Result<Image> {
     change_needed(drive, report)?;
     let mut matches: Vec<_> = catalog()
@@ -964,7 +972,7 @@ impl Plan {
 
 // Fixed inputs for the offline diagnostic. This path cannot create a Plan,
 // invoke an external tool or enumerate local drives.
-fn example() -> Result<(Drive, Image, Libre)> {
+pub(crate) fn example() -> Result<(Drive, Image, Libre)> {
     let d = Drive {
         root: "E:\\".into(),
         letter: "E:".into(),
@@ -1292,6 +1300,13 @@ mod tests {
                             .unwrap_or_else(|e| panic!("{} {}: {e}", image.model, image.revision)),
                         image
                     );
+                    if accepted == 0 {
+                        let different = catalog().find(|i| *i != image).unwrap();
+                        assert!(Selection::File(path, different)
+                            .read()
+                            .unwrap_err()
+                            .contains("differs"));
+                    }
                     if PERSONAL {
                         assert_eq!(Selection::Embedded(image).read().unwrap().0, image);
                     }

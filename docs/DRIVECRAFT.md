@@ -1,12 +1,12 @@
-# DriveCraft in MKVCraft 0.4.0
+# DriveCraft in MKVCraft 0.4.2
 
 **For educational purposes only.** The native Rust library runs in a separate MKVCraft window and process. This build supports file inspection, read-only backups and eligible previews. **Production writes are locked.** No drive and connection combination has completed physical write and recovery qualification.
 
 ## Use the application
 
 1. Close any open source, remove the disc and close the empty tray. In the main window, select the drive and open **Firmware**. MKVCraft pauses its drive monitor while the separate window is open. Close that window to return to the main application.
-2. **Choose firmware** accepts a complete reviewed OEM TAR. The app checks the archive against the pinned catalogue, the LibreDrive UHD list and DriveCraft's strict transfer validator. A file can pass offline validation without being eligible for the connected drive. No flasher ZIP is required.
-3. **Back up installed firmware** appears for a recognized Pioneer drive with an empty tray and a verifiable identity. Choose a private directory. The app creates a new folder with `original.tar`, `SHA256SUMS` and `README.txt`. A completed read does not guarantee restoration. Never share drive backups.
+2. **My drive** automatically checks the model and installed revision. Keep a working drive unchanged. When full evidence supports a change, the public edition shows the closest eligible higher revision and its filename. Preview the local match or select that exact package. **Library** lists model history and manages storage. **Maintenance → Inspect a package** accepts a complete reviewed OEM TAR. The app checks the archive against the pinned catalogue, the LibreDrive UHD list and DriveCraft's strict transfer validator. A file can pass offline validation without being eligible for the connected drive. No flasher ZIP is required.
+3. **Maintenance → Back up installed firmware** appears for a recognized Pioneer drive with an empty tray and a verifiable identity. Choose a private directory. The app creates a new folder with `original.tar`, `SHA256SUMS` and `README.txt`. A completed read does not guarantee restoration. Never share drive backups.
 4. Personal compares the drive with the embedded collection. A verified unsupported state and a unique nearest higher eligible revision allow automatic read-only preparation. It never selects a downgrade, a cross-model package, an ambiguous target or a target for a working drive. A failed preview requires review. No automatic retry or write occurs.
 5. In Personal, if the captured kernel and application images both match a reviewed package for the installed revision, DriveCraft preserves that original archive. Otherwise the archive is reconstructed from the read data and may lack the original signature. Keep the provenance note and checksum with it.
 

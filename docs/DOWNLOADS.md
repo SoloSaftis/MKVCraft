@@ -4,7 +4,7 @@
 
 ## Choose one application package
 
-Choose [Linux v0.4.1](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.1) or [Windows v0.3.0](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
+Open [MKVCraft v0.4.2 for Windows and Linux](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.2). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
 
 | Computer | Package | How to start |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ The packages are unsigned. Check the GitHub owner and release tag first. Compare
 **Windows PowerShell** in your download directory, substituting the downloaded filename
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-0.3.0-Windows-x64-CurrentUser.msi
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-0.4.2-Windows-x64-CurrentUser.msi
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
@@ -51,11 +51,11 @@ An unprotected video file requires no drive update, AI account, key database or 
 | Use hosted chat | Your own provider with a compatible chat API | No plugin is needed. Use its HTTPS base address, model ID and your own key. Keep secrets out of URLs. Review [costs and privacy](../README.md#ai-chat). |
 | Connect an external AI client | A trusted [MCP client](https://modelcontextprotocol.io/docs/learn/architecture) supporting local stdio | The server ships inside MKVCraft. Use **Help → Connect an AI client** and the [permission guide](../README.md#connect-an-ai-client). Remove the client entry to disconnect. |
 | Check a firmware library | [Publisher archive documentation](https://github.com/freemkv/marketing/blob/main/scripts/firmware-release.md) | Only if needed, the app can retrieve about 1.5 GB. The offline MCP importer accepts the original .tar.gz. Only reviewed packages matching the pinned sizes and checksums are retained. |
-| Native firmware checks | [DriveCraft in 0.4.0](DRIVECRAFT.md) | Built into the application. No separate flasher download. Production writes are locked. |
+| Native firmware checks | [DriveCraft in 0.4.2](DRIVECRAFT.md) | Built into the application. No separate flasher download. Production writes are locked. |
 
 ## Stop conditions and recovery
 
-- **Firmware** — if the drive works, LibreDrive is enabled, or support is uncertain, keep the current firmware. Run **Firmware → Run offline safety tests** for simulated checks. No real write is needed. Read the [firmware policy](../README.md#firmware) and [versioned helper checks](https://github.com/SoloSaftis/MKVCraft/blob/v0.3.0/src/firmware.rs). A matching filename or a newer version is insufficient. Never replace a pin to accept an unverified tool.
+- **Firmware** — if the drive works, LibreDrive is enabled, or support is uncertain, keep the current firmware. Run **Firmware → Maintenance → Run offline safety tests** for simulated checks. No real write is needed. Read the [firmware policy](../README.md#firmware) and [versioned helper checks](https://github.com/SoloSaftis/MKVCraft/blob/v0.4.2/src/firmware.rs). A matching filename or a newer version is insufficient. Never replace a pin to accept an unverified tool.
 - **Drive missing** — check the enclosure, power and OS drive list. On Linux check mounting and user permissions. Avoid running the desktop as root.
 - **Empty model list** — check the service and loaded model. Some providers require a manually entered model ID. Keep keys and identifying details out of chat.
 - **Interrupted export** — check free space and permissions. Keep partial output for inspection and retry in a fresh folder.

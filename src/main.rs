@@ -337,7 +337,11 @@ fn main() {
     // `--screenshot <file.png>` draws the window, saves its picture and exits;
     // `--open <path>` (or a bare path) opens a source straight away; `--theme dark|light|auto`
     // picks the look for this run.
-    if args.first().is_some_and(|s| s == "--drivecraft-window") {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--drivecraft-window" | "--drivecraft-inspect")
+    ) {
+        let inspect_only = args[0] == "--drivecraft-inspect";
         if args.len() != 2
             || !(args[1] == "offline"
                 || (args[1].len() == 64 && args[1].bytes().all(|b| b.is_ascii_hexdigit())))
@@ -351,7 +355,7 @@ fn main() {
                 eframe::icon_data::from_png_bytes(include_bytes!("../packaging/mkvcraft.png"))
                     .expect("embedded icon"),
             )
-            .with_inner_size([764., 730.])
+            .with_inner_size([980., 590.])
             .with_min_inner_size([460., 400.]);
         let opts = eframe::NativeOptions {
             viewport,
@@ -361,7 +365,7 @@ fn main() {
         if let Err(e) = eframe::run_native(
             "MKVCraft DriveCraft",
             opts,
-            Box::new(move |cc| Ok(Box::new(drive_tools::Window::new(cc, token)))),
+            Box::new(move |cc| Ok(Box::new(drive_tools::Window::new(cc, token, inspect_only)))),
         ) {
             eprintln!("Cannot open DriveCraft: {e}");
             std::process::exit(1)

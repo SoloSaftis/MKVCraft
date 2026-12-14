@@ -60,7 +60,7 @@ impl Report {
         ui.spacing_mut().interact_size.y = 18.;
         ui.label(look::heading("LibreDrive information", 14.0).color(p.strong));
         if self.drive.as_ref() != Some(d) {
-            ui.label("Awaiting drive details…");
+            ui.label("Live drive details are unavailable in this view.");
             return;
         }
         match &self.report {
@@ -72,7 +72,9 @@ impl Report {
                 ui.small(e);
             }
             Some(Ok(info)) => {
+                let max_width = (ui.available_width() - 20.) * 0.5;
                 egui::Grid::new("libre-drive")
+                    .max_col_width(max_width)
                     .num_columns(2)
                     .spacing([18., 3.])
                     .show(ui, |ui| {
@@ -115,7 +117,7 @@ fn selection_token(d: &Drive) -> String {
     hex::encode(state.finalize())
 }
 
-pub fn launch(drive: Option<&Drive>) -> mpsc::Receiver<Result<(), String>> {
+pub fn launch(drive: Option<&Drive>, inspect_only: bool) -> mpsc::Receiver<Result<(), String>> {
     let token = drive
         .map(selection_token)
         .unwrap_or_else(|| "offline".into());
@@ -126,7 +128,14 @@ pub fn launch(drive: Option<&Drive>) -> mpsc::Receiver<Result<(), String>> {
             let _guard = fw::DEVICE.lock().map_err(|_| "Drive busy.")?;
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let status = std::process::Command::new(exe)
-                .args(["--drivecraft-window", &token])
+                .args([
+                    if inspect_only {
+                        "--drivecraft-inspect"
+                    } else {
+                        "--drivecraft-window"
+                    },
+                    &token,
+                ])
                 .stdin(std::process::Stdio::null())
                 .status()
                 .map_err(|e| e.to_string())?;
@@ -141,6 +150,7 @@ pub fn launch(drive: Option<&Drive>) -> mpsc::Receiver<Result<(), String>> {
 }
 
 pub struct Window {
+    inspect_only: bool,
     token: String,
     changes: mpsc::Receiver<Vec<Drive>>,
     current: Option<Drive>,
@@ -148,7 +158,7 @@ pub struct Window {
     report: Report,
 }
 impl Window {
-    pub fn new(cc: &eframe::CreationContext<'_>, token: String) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, token: String, inspect_only: bool) -> Self {
         look::install(&cc.egui_ctx);
         look::set_theme(&cc.egui_ctx, crate::settings::Settings::load().theme);
         let (tx, changes) = mpsc::sync_channel(1);
@@ -168,6 +178,7 @@ impl Window {
         }
         Self {
             token,
+            inspect_only,
             changes,
             current: None,
             tools: Tools {
@@ -187,10 +198,17 @@ impl eframe::App for Window {
                 .filter(|d| selection_token(d) == self.token);
             self.current = matches.next().filter(|_| matches.next().is_none());
         }
-        self.report
-            .poll(&ctx, self.current.as_ref(), self.tools.pending.is_none());
-        self.tools
-            .show(&ctx, self.current.as_ref(), true, false, &mut self.report);
+        self.report.poll(
+            &ctx,
+            self.current.as_ref(),
+            !self.inspect_only && self.tools.pending.is_none(),
+        );
+        self.tools.show(
+            ui,
+            self.current.as_ref(),
+            self.inspect_only,
+            &mut self.report,
+        );
         if !self.tools.open {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -205,6 +223,7 @@ type Response = Result<Done, String>;
 #[derive(Default)]
 pub struct Tools {
     pub open: bool,
+    page: Page,
     attempted: bool,
     library: Option<PathBuf>,
     selected_drive: Option<Drive>,
@@ -225,6 +244,9 @@ impl Tools {
         self.result.clear();
     }
     fn run(&mut self, msg: &str, job: impl FnOnce() -> Response + Send + 'static) {
+        if self.pending.is_some() {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.result = msg.to_string();
@@ -263,21 +285,7 @@ impl Tools {
             }
         }
     }
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        drive: Option<&Drive>,
-        idle: bool,
-        testing: bool,
-        report: &mut Report,
-    ) {
-        if !self.open {
-            return;
-        }
-        self.poll(ctx);
-        if self.writing && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
+    fn review(&mut self, drive: Option<&Drive>, report: &Report, offline: bool) {
         if self.selected_drive.as_ref() != drive {
             self.selected_drive = drive.cloned();
             self.attempted = false;
@@ -285,163 +293,553 @@ impl Tools {
         }
         if self.plan.as_ref().is_some_and(|p| !p.valid(drive)) {
             self.reset();
-            self.result = "Drive changed or the check expired. Check again.".into();
+            self.result = "Drive changed or preview expired. Refresh to check again.".into();
         }
-        egui::Modal::new(egui::Id::unique("drive-tools")).frame(look::dialog_frame(ctx)).show(ctx,|ui|{
-            let p=look::pal(ui);
-            ui.set_width((ctx.content_rect().width()-70.).clamp(360.,660.));
-            if look::dialog_header(ui,"Drive firmware")&&self.pending.is_none(){self.open=false;self.reset();return}
-            egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-135.).clamp(220.,610.)).show(ui,|ui|{
-                ui.set_width(ui.available_width());
-                if self.pending.is_some(){
-                    ui.horizontal_wrapped(|ui|{ui.spinner();ui.label(&self.result);});
-                    if let Some(flag)=&self.stop{
-                        if ui.button("Stop downloads").clicked(){flag.store(true,Ordering::Relaxed)}
-                    }else{ui.label("Keep the app open and the drive connected. Do not interrupt power.");}
-                    return
+        if self.pending.is_some() || self.attempted || offline {
+            return;
+        }
+        let Some(d) = drive else { return };
+        let Some(info) = report.current(d) else {
+            return;
+        };
+        self.attempted = true;
+        if let Ok(image) = fw::automatic_target(d, info) {
+            if fw::PERSONAL && embedded(image) {
+                self.preview(d, fw::Selection::Embedded(image));
+            }
+        }
+    }
+
+    fn preview(&mut self, d: &Drive, selection: fw::Selection) {
+        self.reset();
+        self.attempted = true;
+        let d = d.clone();
+        self.run(
+            "Checking the recommended package and drive identity…",
+            move || fw::Plan::prepare(d, selection).map(|v| Done::Planned(Box::new(v))),
+        );
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        drive: Option<&Drive>,
+        offline: bool,
+        report: &mut Report,
+    ) {
+        if !self.open {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        if self.writing && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.review(drive, report, offline);
+        let p = look::pal(ui);
+        egui::Panel::top("firmware-header").show(ui, |ui| {
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(look::heading("Drive firmware", 21.).color(p.strong));
+                if fw::PERSONAL {
+                    look::pill(ui, "Personal", p.accent, 78.);
                 }
-                if let Some(d)=drive{
-                    ui.label(look::heading(format!("{}  {}   ·   {}",d.letter,d.info.name(),d.info.firmware),16.).color(p.strong));
-                    ui.horizontal(|ui|{
-                        ui.label(d.media_text());
-                        if ui.button("Refresh drive info").clicked(){self.reset();self.attempted=false;*report=Report::default();}
-                    });
-                    ui.collapsing("LibreDrive capabilities",|ui|report.draw(ui,d));
-                    if !testing && idle && fw::can_capture(d) && ui.button("Back up installed firmware…").clicked(){
-                        if let Some(parent)=rfd::FileDialog::new().set_title("Choose a private backup folder").pick_folder(){
-                            self.reset();
-                            self.attempted=true;
-                            let selected=d.clone();
-                            self.run("Reading installed firmware and checking the backup…",move||
-                                fw::capture_current(&selected,&parent).map(Done::Complete));
-                            return;
+                if self.writing {
+                    look::pill(ui, "Writing", p.warn, 72.);
+                }
+            });
+            ui.add_space(5.);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.page, Page::Drive, "My drive");
+                ui.selectable_value(&mut self.page, Page::Library, "Library");
+                ui.selectable_value(&mut self.page, Page::Tools, "Maintenance");
+            });
+            ui.add_space(5.);
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("firmware-page", self.page))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add_space(4.);
+                    if self.pending.is_some() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spinner();
+                            ui.label(&self.result);
+                            if let Some(flag) = &self.stop {
+                                if ui.button("Stop downloads").clicked() {
+                                    flag.store(true, Ordering::Relaxed)
+                                }
+                            }
+                        });
+                        if self.writing {
+                            ui.colored_label(
+                                p.warn,
+                                "Keep power stable and leave the drive connected.",
+                            );
                         }
+                    } else if !self.result.is_empty() {
+                        ui.label(&self.result);
                     }
-                }else{ui.label("Connect a drive to check compatibility.");}
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Run offline safety tests").clicked() {
-                        self.reset();self.attempted=true;
-                        self.result=fw::self_test().unwrap_or_else(|e|format!("Safety check failed. {e}"));
-                    }
-                    ui.small("Uses simulated drives only.");
+                    ui.add_enabled_ui(self.pending.is_none(), |ui| match self.page {
+                        Page::Drive => self.overview(ui, drive, offline, report),
+                        Page::Library => self.library_view(ui, drive),
+                        Page::Tools => self.maintenance(ui, drive, offline),
+                    });
                 });
+        });
+    }
+
+    fn overview(
+        &mut self,
+        ui: &mut egui::Ui,
+        drive: Option<&Drive>,
+        offline: bool,
+        report: &mut Report,
+    ) {
+        let p = look::pal(ui);
+        let Some(d) = drive else {
+            look::card(ui, "No drive selected", |ui| {
+                ui.label("Select an optical drive in MKVCraft and open Firmware again.");
+                ui.weak("You can browse the library or run offline checks without a drive.");
+            });
+            return;
+        };
+        look::card(ui, "", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    look::heading(format!("{}   {}", d.letter, d.info.name()), 18.).color(p.strong),
+                );
+                if !offline && ui.button("Refresh").clicked() {
+                    self.reset();
+                    self.attempted = false;
+                    *report = Report::default();
+                    ui.ctx().request_repaint();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "Installed firmware   {}",
+                    if d.info.firmware.is_empty() {
+                        "Unknown"
+                    } else {
+                        &d.info.firmware
+                    }
+                ));
+                if !d.info.bus.is_empty() {
+                    ui.separator();
+                    ui.label(&d.info.bus);
+                }
                 ui.separator();
-ui.label(look::heading("DriveCraft  ·  Native firmware checks",16.).color(p.strong));
-                ui.small("The Rust engine checks the package, hardware and recovery plan. No separate flasher is needed.");
-                ui.colored_label(p.warn,"Hardware qualification pending. This build supports verification and preview only.");
-                let current = drive.and_then(|d|report.current(d).map(|r|(d,r)));
-                let eligible = current.filter(|(d,r)| idle && !testing && !d.disc_present() && fw::change_needed(d,r).is_ok());
-                if ui.button("Choose firmware…").clicked(){
-                    if let Some(path)=rfd::FileDialog::new().add_filter("Reviewed OEM package",&["tar"]).pick_file(){
-                        self.reset();
-                        self.attempted=true;
-                        let selected=eligible.map(|(d,_)|d.clone());
-                        self.run("Checking the selected package…",move||{
-                            if let Some(d)=selected{
-                                fw::Plan::prepare(d,fw::Selection::File(path)).map(|v|Done::Planned(Box::new(v)))
-                            }else{
-                                let image=fw::check_file(&path)?;
-                                Ok(Done::Complete(format!("{} {} passed offline checks. No drive change authorized.",image.model,image.revision)))
-                            }
-                        });
-                    }
-                }
-                if !self.result.is_empty(){ui.label(&self.result);}
-                let Some(d)=drive else {
-                    ui.small("You can check a file without connecting a drive.");
-                    return;
-                };
-                let Some(info)=report.current(d) else {
-                    ui.label("No verified LibreDrive report. Device changes are blocked.");
-                    return;
-                };
-                if let Err(reason)=fw::change_needed(d,info){
-                    ui.colored_label(if info.values[0]=="Enabled"{p.ok}else{p.warn},reason);
-                    return;
-                }
-                if d.disc_present() || !idle || testing {
-                    ui.label("Offline checks only. Close the source and empty the tray before device checks.");
-                    return;
-                }
-                let targets:Vec<_>=fw::catalog().filter(|i|fw::compatible(d,*i,info).is_ok()).collect();
-                if targets.is_empty(){
-                    ui.label("No verified LibreDrive UHD change for this hardware. Keep the installed firmware.");
-                    return;
-                }
-                if self.plan.is_none() && !self.attempted && fw::PERSONAL && self.pending.is_none(){
-                    self.attempted=true;
-                    match fw::automatic_target(d,info){
-                        Ok(image)=>{
-                            let selected=d.clone();
-                            self.run("Checking the closest reviewed revision and preparing a read-only preview…",move||
-                                fw::Plan::prepare(selected,fw::Selection::Embedded(image)).map(|v|Done::Planned(Box::new(v))));
-                            return;
-                        }
-                        Err(reason)=>self.result=reason,
-                    }
-                }
-                if self.pending.is_some(){return}
-                if self.plan.is_none(){
-                    let library=fw::library_folder();
-                    let pack=self.library.clone().unwrap_or_else(||library.join("imported"));
-                    ui.label(look::heading("Reviewed LibreDrive UHD packages",15.).color(p.strong));
-                    for image in targets {
-                        let path=pack.join(image.name);
-                        let included=fw::bundled().any(|b|b.hash==image.hash);
-                        ui.horizontal_wrapped(|ui|{
-                            ui.label(format!("{}   ·   {}",image.model,image.revision));
-                            let available=included||path.is_file();
-                            if ui.add_enabled(available && self.pending.is_none(),egui::Button::new(if available {"Preview"}else{"Missing locally"})).clicked(){
-                                self.reset();
-                                self.attempted=true;
-                                let selected=d.clone();
-                                let selection=if included{fw::Selection::Embedded(image)}else{fw::Selection::File(path)};
-                                self.run("Checking firmware and preparing a read-only preview…",move||
-                                    fw::Plan::prepare(selected,selection).map(|v|Done::Planned(Box::new(v))));
-                            }
-                        });
-                    }
-                    if self.pending.is_some(){return}
-                    ui.collapsing("Library options",|ui|{
-                        if ui.button("Choose library folder…").clicked(){
-                            if let Some(path)=rfd::FileDialog::new().set_directory(&library).pick_folder(){
-                                self.reset();self.library=Some(path);
-                            }
-                        }
-                        if fw::bundled().next().is_some() && ui.button("Extract offline packages").clicked(){
-                            self.reset();
-                            self.run("Checking offline packages…",move||fw::unpack(&pack,&AtomicBool::new(false)).map(Done::Complete));
-                        }
-                        ui.small("Downloading can transfer up to 1.5 GB. Only reviewed packages are saved.");
-                        if ui.button("Download UHD library…").clicked(){
-                            if let Some(path)=rfd::FileDialog::new().set_title("Choose a folder for the LibreDrive UHD library").set_directory(&library).pick_folder(){
-                                self.reset();self.library=Some(path.clone());
-                                let flag=Arc::new(AtomicBool::new(false));self.stop=Some(flag.clone());
-                                let (tx,rx)=mpsc::channel();self.progress=Some(rx);
-                                self.run("Verifying LibreDrive UHD packages…",move||fw::sync(&path,&flag,|a,b|{let _=tx.send((a,b));}).map(Done::Complete))
-                            }
-                        }
-                    });
-                }
-                if let Some(plan)=&self.plan{
-                    ui.separator();ui.label("DriveCraft preview");
+                ui.label(d.media_text());
+            });
+        });
+        ui.add_space(10.);
+        if ui.available_width() >= 800. {
+            ui.columns(2, |cols| {
+                self.recommendation(&mut cols[0], d, report, offline);
+                look::card(&mut cols[1], "", |ui| report.draw(ui, d));
+            });
+        } else {
+            self.recommendation(ui, d, report, offline);
+            ui.add_space(8.);
+            look::card(ui, "", |ui| report.draw(ui, d));
+        }
+        if let Some(plan) = &self.plan {
+            ui.add_space(8.);
+            if !plan.qualified() {
+                ui.collapsing("DriveCraft preview", |ui| {
                     ui.monospace(&plan.preview);
-                    if !plan.qualified(){
-                        ui.colored_label(p.warn,"Preview complete. Writes are locked for this hardware.");
-                        return;
+                });
+                ui.weak(
+                    "Verification only. No hardware write is qualified for this configuration.",
+                );
+                return;
+            }
+            if offline {
+                return;
+            }
+            ui.monospace(&plan.preview);
+            ui.checkbox(&mut self.consent,"I accept the risk of permanent drive damage. Power is stable and the tray is empty and closed.");
+            ui.label(format!("Type {} to confirm this update.", plan.phrase()));
+            ui.text_edit_singleline(&mut self.phrase);
+            let enabled = self.pending.is_none() && self.consent && self.phrase == plan.phrase();
+            if ui
+                .add_enabled(enabled, egui::Button::new("Back up and flash firmware"))
+                .clicked()
+            {
+                let plan = self.plan.take().unwrap();
+                let phrase = std::mem::take(&mut self.phrase);
+                let consent = self.consent;
+                self.writing = true;
+                self.run(
+                    "Backing up and rechecking before installation…",
+                    move || plan.execute(&phrase, consent).map(Done::Complete),
+                );
+            }
+        }
+    }
+
+    fn recommendation(&mut self, ui: &mut egui::Ui, d: &Drive, report: &Report, offline: bool) {
+        let p = look::pal(ui);
+        look::card(ui, "Automatic recommendation", |ui| {
+            ui.add_space(6.);
+            let info = report.current(d);
+            let reviewed = fw::catalog()
+                .filter(|i| fw::matches_drive(*i, d))
+                .collect::<Vec<_>>();
+            let mut installed = reviewed.iter().filter(|i| i.revision == d.info.firmware);
+            let matched = installed.next();
+            let listed = matched.is_some();
+            let advice = advice(d, info, offline);
+            match advice {
+                Advice::Enabled => {
+                    ui.label(look::heading("LibreDrive enabled", 19.).color(p.ok));
+                    ui.label(format!(
+                        "Keep firmware {}. No update is needed.",
+                        d.info.firmware
+                    ));
+                }
+                Advice::Keep(reason) => {
+                    ui.label(look::heading("Keep installed firmware", 18.).color(p.strong));
+                    ui.label(reason);
+                }
+                Advice::Waiting => {
+                    ui.label(if report.pending.is_some() {
+                        "Checking LibreDrive…"
+                    } else {
+                        "Live status unavailable"
+                    });
+                    if listed {
+                        ui.label("Keep the installed firmware. This model and revision are listed for LibreDrive UHD.");
+                        if let (Some(image), None) = (matched, installed.next()) {
+                            ui.weak("Catalogue reference for installed revision");
+                            ui.add(egui::Label::new(RichText::new(image.name).monospace()).wrap());
+                        }
+                    } else {
+                        ui.label("No verified change to recommend. Keep the installed firmware.");
                     }
-                    ui.checkbox(&mut self.consent,"I accept the risk of permanent drive damage. Power is stable and the tray is empty and closed.");
-                    ui.label(format!("Type {} to confirm this update.",plan.phrase()));
-                    ui.text_edit_singleline(&mut self.phrase);
-                    let enabled=self.consent&&self.phrase==plan.phrase();
-                    if ui.add_enabled(enabled,egui::Button::new("Back up and flash firmware")).clicked(){
-                        let plan=self.plan.take().unwrap();let phrase=std::mem::take(&mut self.phrase);let consent=self.consent;
-                        self.writing=true;
-                        self.run("Backing up and rechecking before installation…",move||plan.execute(&phrase,consent).map(Done::Complete));
+                }
+                Advice::Preview(image) => {
+                    ui.label(
+                        look::heading(format!("{}   →   {}", d.info.firmware, image.revision), 20.)
+                            .color(p.accent),
+                    );
+                    ui.label("Closest reviewed higher revision for this drive.");
+                    ui.add(egui::Label::new(egui::RichText::new(image.name).monospace()).wrap());
+                    let included = embedded(image);
+                    if included {
+                        ui.colored_label(p.ok, "Included in the offline library");
+                    }
+                    if self.plan.is_none() && self.pending.is_none() {
+                        if included {
+                            if ui.button("Check again").clicked() {
+                                self.preview(d, fw::Selection::Embedded(image));
+                            }
+                        } else if fw::PERSONAL {
+                            ui.weak("Matching package missing. Check the offline library.");
+                        } else {
+                            let local = self.package_dir().join(image.name);
+                            if local.is_file() && ui.button("Preview local match").clicked() {
+                                self.preview(d, fw::Selection::File(local, image));
+                            }
+                            if ui.button("Select matching package…").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Reviewed OEM package", &["tar"])
+                                    .pick_file()
+                                {
+                                    self.preview(d, fw::Selection::File(path, image));
+                                }
+                            }
+                        }
+                    }
+                    ui.weak("A package match alone cannot authorize a firmware write.");
+                }
+            }
+            ui.add_space(8.);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if reviewed.is_empty() {
+                    ui.weak("No reviewed packages for this model");
+                } else {
+                    ui.weak(format!("{} reviewed for this model", reviewed.len()));
+                    if listed {
+                        ui.weak("· Installed revision listed");
                     }
                 }
             });
         });
+    }
+
+    fn package_dir(&self) -> PathBuf {
+        self.library
+            .clone()
+            .unwrap_or_else(|| fw::library_folder().join("imported"))
+    }
+
+    fn library_view(&mut self, ui: &mut egui::Ui, drive: Option<&Drive>) {
+        if let Some(d) = drive {
+            look::card(ui, "Reviewed revisions for this model", |ui| {
+                let mut rows = fw::catalog()
+                    .filter(|i| fw::matches_drive(*i, d))
+                    .peekable();
+                if rows.peek().is_none() {
+                    ui.weak("No exact model match.");
+                }
+                for image in rows {
+                    ui.label(format!("{}   ·   {}", image.model, image.revision));
+                }
+                ui.weak("Model history only. Use My drive for the recommendation.");
+            });
+            ui.add_space(10.);
+        }
+        let library = fw::library_folder();
+        let pack = self.package_dir();
+        look::card(ui, "Package storage", |ui| {
+            ui.label(format!(
+                "{} reviewed packages included",
+                fw::bundled().count()
+            ));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Choose library folder…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().set_directory(&library).pick_folder()
+                    {
+                        self.reset();
+                        self.library = Some(path);
+                    }
+                }
+                if fw::bundled().next().is_some() && ui.button("Extract offline packages").clicked()
+                {
+                    self.reset();
+                    self.run("Checking offline packages…", move || {
+                        fw::unpack(&pack, &AtomicBool::new(false)).map(Done::Complete)
+                    });
+                }
+            });
+            ui.collapsing("Online library", |ui| {
+                ui.small(
+                    "Downloading can transfer up to 1.5 GB. Only reviewed packages are saved.",
+                );
+                if ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        egui::Button::new("Download UHD library…"),
+                    )
+                    .clicked()
+                {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Choose a folder for the LibreDrive UHD library")
+                        .set_directory(&library)
+                        .pick_folder()
+                    {
+                        self.reset();
+                        self.library = Some(path.clone());
+                        let flag = Arc::new(AtomicBool::new(false));
+                        self.stop = Some(flag.clone());
+                        let (tx, rx) = mpsc::channel();
+                        self.progress = Some(rx);
+                        self.run("Verifying LibreDrive UHD packages…", move || {
+                            fw::sync(&path, &flag, |a, b| {
+                                let _ = tx.send((a, b));
+                            })
+                            .map(Done::Complete)
+                        })
+                    }
+                }
+            });
+        });
+    }
+
+    fn maintenance(&mut self, ui: &mut egui::Ui, drive: Option<&Drive>, offline: bool) {
+        look::card(ui, "Diagnostics", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Run offline safety tests").clicked() {
+                    self.reset();
+                    self.result =
+                        fw::self_test().unwrap_or_else(|e| format!("Safety check failed. {e}"));
+                }
+                if ui.button("Inspect a package…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Reviewed OEM package", &["tar"])
+                        .pick_file()
+                    {
+                        self.reset();
+                        self.run("Checking the selected package…", move || {
+                            let image = fw::check_file(&path)?;
+                            Ok(Done::Complete(format!(
+                                "{} {} passed offline checks. No drive change authorized.",
+                                image.model, image.revision
+                            )))
+                        });
+                    }
+                }
+            });
+            ui.weak("These checks use simulated hardware or a local file.");
+        });
+        ui.add_space(10.);
+        look::card(ui, "Installed firmware", |ui| {
+            let eligible = drive.filter(|d| !offline && fw::can_capture(d));
+            if ui
+                .add_enabled(
+                    eligible.is_some() && self.pending.is_none(),
+                    egui::Button::new("Back up installed firmware…"),
+                )
+                .clicked()
+            {
+                if let Some(parent) = rfd::FileDialog::new()
+                    .set_title("Choose a private backup folder")
+                    .pick_folder()
+                {
+                    self.reset();
+                    let selected = eligible.unwrap().clone();
+                    self.run(
+                        "Reading installed firmware and checking the backup…",
+                        move || fw::capture_current(&selected, &parent).map(Done::Complete),
+                    );
+                }
+            }
+            if eligible.is_none() {
+                ui.weak(
+                    "Requires a verified physical drive with the source closed and tray empty.",
+                );
+            }
+        });
+    }
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Page {
+    #[default]
+    Drive,
+    Library,
+    Tools,
+}
+
+fn embedded(image: fw::Image) -> bool {
+    fw::bundled().any(|b| b.hash == image.hash && b.name == image.name)
+}
+
+#[derive(Debug, PartialEq)]
+enum Advice {
+    Enabled,
+    Waiting,
+    Keep(String),
+    Preview(fw::Image),
+}
+
+fn advice(d: &Drive, info: Option<&fw::Libre>, offline: bool) -> Advice {
+    if offline {
+        return Advice::Keep("Close the source to check the physical drive.".into());
+    }
+    let Some(info) = info else {
+        return Advice::Waiting;
+    };
+    if info.values[0].eq_ignore_ascii_case("enabled") {
+        return Advice::Enabled;
+    }
+    if let Err(reason) = fw::change_needed(d, info) {
+        return Advice::Keep(reason);
+    }
+    if d.disc_present() {
+        return Advice::Keep(
+            "An inserted disc blocks firmware checks. Empty the tray and refresh.".into(),
+        );
+    }
+    match fw::automatic_target(d, info) {
+        Ok(i) => Advice::Preview(i),
+        Err(reason) => Advice::Keep(reason),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_offer_an_exact_verified_forward_match() {
+        let (mut d, image, mut r) = fw::example().unwrap();
+        assert_eq!(advice(&d, None, false), Advice::Waiting);
+        assert!(matches!(advice(&d, Some(&r), true), Advice::Keep(_)));
+        assert_eq!(advice(&d, Some(&r), false), Advice::Preview(image));
+        d.has_disc = true;
+        assert!(matches!(advice(&d, Some(&r), false), Advice::Keep(_)));
+        d.has_disc = false;
+        r.values[0] = "Possible".into();
+        assert!(matches!(advice(&d, Some(&r), false), Advice::Keep(_)));
+        r.values[0] = "Unsupported".into();
+        d.info.firmware = "1.01".into();
+        r.values[3] = "1.01/ID72".into();
+        assert!(matches!(advice(&d, Some(&r), false), Advice::Keep(_)));
+        r.values[0] = "Enabled".into();
+        assert_eq!(advice(&d, Some(&r), false), Advice::Enabled);
+    }
+
+    #[test]
+    fn changing_drive_invalidates_live_evidence_and_selection() {
+        let (mut d, _, r) = fw::example().unwrap();
+        let report = Report {
+            drive: Some(d.clone()),
+            report: Some(Ok(r)),
+            pending: None,
+        };
+        let token = selection_token(&d);
+        assert!(report.current(&d).is_some());
+        d.info.serial.push('2');
+        assert_ne!(selection_token(&d), token);
+        assert!(report.current(&d).is_none());
+        assert_eq!(advice(&d, report.current(&d), false), Advice::Waiting);
+    }
+
+    #[test]
+    fn recommendation_fits_the_window_on_desktop_and_wraps_on_small_screens() {
+        let (mut d, _, _) = fw::example().unwrap();
+        d.info.firmware = "1.01".into();
+        let mut report = Report {
+            drive: Some(d.clone()),
+            report: None,
+            pending: None,
+        };
+        let mut tools = Tools::default();
+        let ctx = egui::Context::default();
+        look::install(&ctx);
+        for width in [980., 460.] {
+            for unavailable in [false, true] {
+                if unavailable {
+                    report.report = Some(Err("Live report unavailable".into()));
+                } else {
+                    let (_, _, mut live) = fw::example().unwrap();
+                    live.values[0] = "Enabled".into();
+                    report.report = Some(Ok(live));
+                }
+                let mut extent = egui::Vec2::ZERO;
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 590.),
+                        )),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run_ui(input, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            extent = egui::ScrollArea::vertical()
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    tools.overview(ui, Some(&d), false, &mut report);
+                                })
+                                .content_size;
+                        });
+                    });
+                }
+                assert!(
+                    extent.x <= width,
+                    "horizontal clipping at {width}: {extent:?}"
+                );
+                if width == 980. {
+                    assert!(extent.y < 490., "overview needs scrolling: {extent:?}");
+                }
+            }
+        }
     }
 }

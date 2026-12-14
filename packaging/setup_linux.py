@@ -16,8 +16,8 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 LOCAL = PROJECT.parent / "MKVCraft-internal" / "Local"
 EDITIONS = {
-    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.1"),
-    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.1"),
+    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.2"),
+    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.2"),
 }
 MIB = 1024 * 1024
 
@@ -55,8 +55,10 @@ def check_library():
     print(f"Checked {len(seen)} files against the local index.")
 
 
-def unpack(edition, stage, prefix, legacy=False, previous=False):
+def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False):
     folder, name, version = EDITIONS[edition]
+    if v041:
+        version = "0.4.1"
     if previous:
         version = "0.4.0"
     if legacy:
@@ -153,6 +155,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edition", choices=["both", *EDITIONS], default="both")
     versions = parser.add_mutually_exclusive_group()
+    versions.add_argument("--v041", action="store_true", help="use restored local 0.4.1 packages")
     versions.add_argument("--previous", action="store_true", help="use restored local 0.4.0 packages")
     versions.add_argument("--legacy", action="store_true", help="use the earlier 0.3.0 public / 0.3.1 Personal packages")
     mode = parser.add_mutually_exclusive_group()
@@ -184,7 +187,7 @@ def main():
         stage = Path(folder)
         files = []
         for edition in editions:
-            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous))
+            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous, args.v041))
         for edition in editions:
             smoke_test(edition, stage)
             if not (args.legacy or args.previous):
