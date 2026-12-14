@@ -27,6 +27,7 @@ eframe = { version = "0.37", default-features = false, features = ["accesskit", 
 rfd = "0.18"
 png = "0.18"
 tempfile = "3.27.0"
+libloading = { version = "0.8.9", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -35,11 +36,9 @@ libc = "0.2"
 winit = { version = "0.30", default-features = false }
 
 [features]
-# Off by default: the app unlocks discs on its own (see aacs_pipeline.rs).
-# Turn on `mmbd` only when a licensed MakeMKV is installed and you want the
-# app to *also* try MakeMKV's native libmmbd backend as a second source.
+# Optional diagnostic only. The probe never calls an unverified native export.
 default = []
-mmbd = []
+mmbd = ["dep:libloading"]
 
 # The reading and saving code is byte-heavy: keep it fast in every build.
 [profile.dev]

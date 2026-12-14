@@ -203,25 +203,22 @@ fn command_line(args: &[String]) -> Option<i32> {
                 1
             }
         }),
-        // `--probe-libmmbd` reports whether MakeMKV's native libmmbd backend is present
-        // on this machine and can be used as a second source for disc key material.
-        // Only compiled when the `mmbd` feature is on; otherwise it explains why not.
         #[cfg(feature = "mmbd")]
-        Some("--probe-libmmbd") => Some(match mmbd::probe(&mut |s| println!("  {s}")) {
-            mmbd::Probe::Ready(lib) => {
-                println!("libmmbd found (loaded from {}).", lib.loaded_from());
-                println!("The app will also ask libmmbd for the disc unique id as a fallback.");
-                0
+        Some("--probe-libmmbd") => {
+            match mmbd::probe(&mut |s| println!("  {s}")) {
+                Some(path) => println!(
+                    "Found a candidate libmmbd export in {}. Diagnostic only.",
+                    path.display()
+                ),
+                None => println!(
+                    "No matching libmmbd export found in the standard installation folders."
+                ),
             }
-            mmbd::Probe::Absent(why) => {
-                println!("No usable libmmbd on this machine: {why}");
-                println!("The app will decrypt discs with its own built-in AACS pipeline instead.");
-                0
-            }
-        }),
+            Some(0)
+        }
         #[cfg(not(feature = "mmbd"))]
         Some("--probe-libmmbd") => {
-            println!("The libmmbd backend was not compiled into this build.");
+            println!("This build does not include the libmmbd diagnostic.");
             println!("Rebuild with `cargo build --features mmbd` to enable it (needs an installed MakeMKV).");
             Some(0)
         }
