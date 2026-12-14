@@ -2105,11 +2105,25 @@ impl App {
         let mut close = false;
         let mut apply = false;
         let mut launch_chat = false;
+        if let Some(path) = self.updates.poll_install(ctx) {
+            self.settings.keys_path = path.clone();
+            self.draft.keys_path = path;
+            if !self.testing() {
+                self.settings.save();
+                if crate::settings::Settings::load().keys_path != self.settings.keys_path {
+                    self.updates.save_failed();
+                }
+            }
+        }
         // One size for every tab, so the window never jumps when the tab changes: a fixed
         // width, and a body of fixed height between the tabs and the buttons.
         egui::Modal::new(egui::Id::unique("settings")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
             let p = pal(ui);
             ui.set_width(560.0);
+            if self.updates.busy(){
+                self.updates.dialog(ui);
+                return;
+            }
             if look::dialog_header(ui, "Settings") {
                 close = true;
             }
@@ -2232,7 +2246,7 @@ impl App {
                     }
                     SettingsTab::Keys => {
                         ui.label(look::heading("Disc keys you add yourself", 13.5).color(p.strong));
-                        ui.add(egui::Label::new(RichText::new("No keys are included. For protected discs, choose a database you are authorized to use. MKVCraft saves only its location.").color(p.muted).size(12.0)).wrap());
+                        ui.add(egui::Label::new(RichText::new("No keys are included. For protected discs, choose a database you are authorized to use. Download an edition below or select a local file.").color(p.muted).size(12.0)).wrap());
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut d.keys_path).desired_width(360.0).hint_text("Database file or folder containing keydb.cfg"));
@@ -2301,6 +2315,12 @@ impl App {
             if launch_chat {
                 self.chat.lock().unwrap().launch(ctx);
             }
+        }
+        if self.updates.busy() {
+            if dialog_escape(ctx) {
+                self.updates.cancel_confirmation();
+            }
+            return;
         }
         if close || dialog_escape(ctx) {
             self.chat.lock().unwrap().end_settings();

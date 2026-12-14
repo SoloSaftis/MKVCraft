@@ -16,8 +16,8 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 LOCAL = PROJECT.parent / "MKVCraft-internal" / "Local"
 EDITIONS = {
-    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.3"),
-    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.3"),
+    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.4"),
+    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.4"),
 }
 MIB = 1024 * 1024
 
@@ -55,8 +55,10 @@ def check_library():
     print(f"Checked {len(seen)} files against the local index.")
 
 
-def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v042=False):
+def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v042=False, v043=False):
     folder, name, version = EDITIONS[edition]
+    if v043:
+        version = "0.4.3"
     if v042:
         version = "0.4.2"
     if v041:
@@ -66,6 +68,8 @@ def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v04
     if legacy:
         version = "0.3.0" if edition == "public" else "0.3.1"
     filename = f"{name}_{version}-1_amd64.deb"
+    if not (folder / filename).exists() and (folder / version / filename).is_file():
+        folder = folder / version
     package = folder / filename
     manifest = folder / "SHA256SUMS"
     require(package.is_file() and manifest.is_file(), f"Need {package} and {manifest}")
@@ -157,6 +161,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edition", choices=["both", *EDITIONS], default="both")
     versions = parser.add_mutually_exclusive_group()
+    versions.add_argument("--v043", action="store_true", help="use the 0.4.3 packages")
     versions.add_argument("--v042", action="store_true", help="use the 0.4.2 packages")
     versions.add_argument("--v041", action="store_true", help="use restored local 0.4.1 packages")
     versions.add_argument("--previous", action="store_true", help="use restored local 0.4.0 packages")
@@ -190,7 +195,7 @@ def main():
         stage = Path(folder)
         files = []
         for edition in editions:
-            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous, args.v041, args.v042))
+            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous, args.v041, args.v042, args.v043))
         for edition in editions:
             smoke_test(edition, stage)
             if not (args.legacy or args.previous):

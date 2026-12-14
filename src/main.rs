@@ -13,6 +13,7 @@ mod benchmark;
 mod benchmark_ui;
 mod bits;
 mod codecs;
+mod database_update;
 mod drive_tools;
 mod firmware;
 mod firmware_archive;

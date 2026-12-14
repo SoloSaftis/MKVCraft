@@ -105,7 +105,7 @@ pub(crate) fn benchmark_path() -> Option<PathBuf> {
     Some(settings_path()?.with_file_name("benchmarks.json"))
 }
 
-fn settings_path() -> Option<PathBuf> {
+pub(crate) fn settings_path() -> Option<PathBuf> {
     settings_path_for("MKVCraft")
 }
 
