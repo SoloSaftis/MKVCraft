@@ -1,6 +1,6 @@
 # Set up MKVCraft on a Linux PC
 
-**For educational purposes only.** This guide covers the local public and Personal 0.4.0 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) but lacks verified live LibreDrive evidence. Production writes are locked.
+**For educational purposes only.** This guide covers the local public and Personal 0.4.1 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) but lacks verified live LibreDrive evidence. Production writes are locked.
 
 ## Paste this into Codex
 
@@ -19,14 +19,14 @@ your-folder/
 │   ├── docs/
 │   ├── packaging/setup_linux.py
 │   └── installers/Linux/
-│       ├── mkvcraft_0.4.0-1_amd64.deb
+│       ├── mkvcraft_0.4.1-1_amd64.deb
 │       └── SHA256SUMS
 └── MKVCraft-internal/
     ├── AGENTS.md
     ├── HANDOVER.md
     └── Local/
         ├── My Versions/Linux/
-        │   ├── mkvcraft-personal_0.4.0-1_amd64.deb
+        │   ├── mkvcraft-personal_0.4.1-1_amd64.deb
         │   └── SHA256SUMS
         ├── Development/              (for rebuilding Personal)
         └── Firmware/                 (for rebuilding or verifying the archive)
@@ -37,9 +37,9 @@ Copying both whole folders works. For a smaller transfer include the files shown
 
 ## Check and install
 
-Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu the basic packages are `python3 binutils`. On Fedora or Arch use `python3 binutils` or `python binutils` respectively. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
+Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu install `python3 binutils libxkbcommon-x11-0`. On Fedora or Arch use `python3 binutils libxkbcommon-x11` or `python binutils libxkbcommon-x11` respectively. The X11 keyboard library is necessary for X11 sessions and the X11 fallback on Wayland. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
 
-1. Compare package hashes against trusted originals. For local 0.4.0 packages use the original build manifests or your separate trusted backup. The [published v0.3.0 manifest](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) applies only to that older public release. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
+1. Compare package hashes against trusted originals. For local 0.4.1 packages use the original build manifests or your separate trusted backup. The [published v0.3.0 manifest](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) applies only to that older public release. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
 2. From the parent folder run the following commands in order. Stop on any failure.
 
 ```sh
@@ -56,6 +56,10 @@ For a full transfer add `--verify-library` to the check command. This hashes eve
 
 The [setup script](../packaging/setup_linux.py) reads the fixed DEB payloads on compatible distributions, checks SHA-256 and runs offline diagnostics before installation. No package scripts run. Files go under `~/.local`, without sudo. An identical re-run leaves installed files alone. A conflicting file stops installation. Use one installation method per edition. For system packages follow the [distribution guide](../README.md#linux-installation) with the matching package name.
 
+The current setup also runs a full read of each staged executable to check the benchmark engine. This never opens a drive. Use the current DEB for the per-user method even on Fedora and Arch. For native system installs use the RPM on Fedora or the Arch package on CachyOS. Use the matching 0.4.1 package from each edition and allow the package manager to resolve current distribution dependencies. Avoid mixing system and per-user installations.
+
+For recovery from 0.4.1, close both apps and follow the removal instructions below. Restore the 0.4.0 packages and their original manifests from your backup. Use `--previous` with the check and install commands. The setup helper never silently picks an older package.
+
 ## Verify on this PC
 
 ```sh
@@ -66,8 +70,15 @@ The [setup script](../packaging/setup_linux.py) reads the fixed DEB payloads on 
 
 - Expect 19 simulated checks per edition. Personal should report 849 records in 15 manufacturer groups and 58 reviewed packages. In **Firmware**, use **My drive** or search by manufacturer or model. A file hash can identify a blocked archive item. Never change a working drive on the basis of a match.
 - Open **MKVCraft** and **MKVCraft Personal** from the menu, one at a time. If the menu needs refreshing, launch the absolute paths above without arguments. The installer does not edit your shell profile. On a custom XDG desktop, check that `~/.local/share/applications` is searched. Use `desktop-file-validate` from desktop-file-utils for launcher errors.
+- Open **Benchmark** and test a large local file. Confirm that the separate window responds and a completed result appears after reopening. See [Drive benchmark](../README.md#drive-benchmark) for disc tests.
 - Confirm the file chooser opens. Export a short authorized video to an empty folder and verify playback and selected tracks. For a missing drive check `lsblk`, the enclosure and permissions on `/dev/sr*`. Try a mounted folder. Do not use root or grant everyone write access to a device.
 - Both editions can share `~/.config/MKVCraft/settings.conf` (or the XDG configuration directory). Choose valid Linux output and database paths. Restore only authorized data separately. Set up [optional chat and MCP](DOWNLOADS.md#optional-components) locally. Use separate client names with absolute executable paths and `--mcp`. Begin without optional grants. Personal adds the read-only `firmware_database` tool. Model queries need no file grant.
+
+### Wayland windows
+
+Launch from the desktop menu in your normal session. The main window, Benchmark, AI chat and DriveCraft use the same app ID within each edition. Each requests desktop decorations. When the compositor delegates the frame, the app draws a Wayland title bar and checks the desktop portal for the preferred button layout. Install a portal backend for your desktop and keep `dbus-send` available. GNOME can show only Close according to its preferences. KDE can draw the frame with its configured theme. The application never changes your desktop preferences.
+
+For a Wayland-only check, launch `env -u DISPLAY "$HOME/.local/bin/mkvcraft"` in a Wayland session. Test minimize, restore from the overview or taskbar, maximize, restore and close. Check the separate Benchmark window and confirm closing it leaves the main window open. Repeat with `mkvcraft-personal`. Check drag, edge resize, screen scaling and file selection on each monitor. If the desktop exposes fewer actions, use its window menu or shortcuts. Check `echo "$XDG_SESSION_TYPE"` and the local graphics driver before troubleshooting a missing window.
 
 ## If you have only GitHub
 

@@ -9,6 +9,8 @@ mod aacs_pipeline;
 mod ai;
 mod ai_ui;
 mod bd;
+mod benchmark;
+mod benchmark_ui;
 mod bits;
 mod codecs;
 mod drive_tools;
@@ -79,6 +81,15 @@ fn print_disc(disc: &bd::Disc) {
 
 /// The command-line modes, used for testing without the window. Returns the exit code.
 fn command_line(args: &[String]) -> Option<i32> {
+    if args.first().is_some_and(|s| s == "--benchmark-file") {
+        return Some(match benchmark::cli(&args[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
     if args.first().is_some_and(|s| s == "--mcp") {
         return Some(match mcp::run(&args[1..]) {
             Ok(()) => 0,
@@ -334,7 +345,7 @@ fn main() {
             std::process::exit(2)
         }
         let token = args[1].clone();
-        let viewport = eframe::egui::ViewportBuilder::default()
+        let viewport = crate::look::native_window()
             .with_title("MKVCraft · DriveCraft")
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../packaging/mkvcraft.png"))
@@ -407,7 +418,7 @@ fn main() {
         }
         i += 1;
     }
-    let mut viewport = eframe::egui::ViewportBuilder::default()
+    let mut viewport = crate::look::native_window()
         .with_title("MKVCraft")
         .with_icon(
             eframe::icon_data::from_png_bytes(include_bytes!("../packaging/mkvcraft.png"))
@@ -420,6 +431,11 @@ fn main() {
             viewport = viewport
                 .with_min_inner_size([440., 460.])
                 .with_inner_size([660., 700.]);
+        }
+        if screenshot.is_some() && view.as_deref() == Some("benchmark") {
+            viewport = viewport
+                .with_min_inner_size([540., 460.])
+                .with_inner_size([760., 680.]);
         }
         // A check must not get in the person's way: no focus, and behind other windows.
         viewport = viewport.with_active(false);

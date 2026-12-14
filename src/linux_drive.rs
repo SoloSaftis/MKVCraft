@@ -146,6 +146,43 @@ pub fn drives() -> Vec<Drive> {
 }
 
 #[cfg(target_os = "linux")]
+pub fn benchmark_device(device: &str) -> std::io::Result<(std::fs::File, u64, Option<u32>)> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    if !optical_name(device) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let sys = Path::new("/sys/class/block").join(&device[5..]);
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(device)?;
+    let meta = file.metadata()?;
+    let id = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
+    if !meta.file_type().is_block_device()
+        || id != text(sys.join("dev"), 32)
+        || text(sys.join("device/type"), 32) != "5"
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let size = text(sys.join("size"), 32)
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(512))
+        .ok_or(ErrorKind::InvalidData)?;
+    let usb = sys.join("device").canonicalize().ok().and_then(|path| {
+        let parent = path
+            .ancestors()
+            .find(|p| p.join("idVendor").exists() && p.join("idProduct").exists())?;
+        text(parent.join("speed"), 32)
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v > 0)
+    });
+    Ok((file, size, usb))
+}
+
+#[cfg(target_os = "linux")]
 pub fn mounted(device: &str) -> Option<PathBuf> {
     if !optical_name(device) {
         return None;

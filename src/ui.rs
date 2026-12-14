@@ -37,6 +37,9 @@ enum ScanMsg {
 }
 
 struct Job {
+    // Keep only the preview channel open. A disconnected real worker must still fail.
+    _preview: Option<std::sync::mpsc::Sender<Event>>,
+    meter: crate::benchmark::Meter,
     rx: Receiver<Event>,
     cancel: Arc<AtomicBool>,
     current: f32,
@@ -125,7 +128,8 @@ pub struct App {
     draft: Settings,
     show_about: bool,
     mcp_setup: crate::mcp_setup::Setup,
-    chat: crate::ai_ui::Chat,
+    benchmark: Arc<std::sync::Mutex<crate::benchmark_ui::Panel>>,
+    chat: Arc<std::sync::Mutex<crate::ai_ui::Chat>>,
     message: Option<(String, String)>,
     confirm_overwrite: Option<Vec<PathBuf>>,
     screenshot: Option<Screenshot>,
@@ -150,8 +154,10 @@ pub struct App {
 
 /// A stand-in job, so the saving screen can be looked at without a disc.
 fn stand_in_job() -> Job {
-    let (_tx, rx) = channel();
+    let (tx, rx) = channel();
     Job {
+        _preview: Some(tx),
+        meter: Default::default(),
         rx,
         cancel: Arc::new(AtomicBool::new(false)),
         current: 0.42,
@@ -255,6 +261,7 @@ impl App {
             settings_tab: SettingsTab::Video,
             show_about: false,
             mcp_setup: Default::default(),
+            benchmark: Default::default(),
             chat: Default::default(),
             message: None,
             confirm_overwrite: None,
@@ -279,11 +286,17 @@ impl App {
                 app.show_settings = true;
                 app.settings_tab = SettingsTab::Ai;
             }
-            Some("chat") => app.chat.launch(&ctx),
+            Some("benchmark") => {
+                app.benchmark
+                    .lock()
+                    .unwrap()
+                    .launch(&ctx, None, app.screenshot.is_some())
+            }
+            Some("chat") => app.chat.lock().unwrap().launch(&ctx),
             Some("firmware") => app.tools.open = true,
             Some("about") => app.show_about = true,
             Some("mcp") => app.mcp_setup.open = true,
-            Some("progress") => app.job = Some(stand_in_job()),
+            Some("progress") if app.screenshot.is_some() => app.job = Some(stand_in_job()),
             _ => {}
         }
         app
@@ -349,7 +362,7 @@ impl App {
     }
 
     fn busy(&self) -> bool {
-        self.scan.is_some() || self.job.is_some()
+        self.scan.is_some() || self.job.is_some() || self.benchmark.lock().unwrap().running()
     }
 
     /// Whether reading a source has gone on long enough to be shown. A folder on a fast drive
@@ -365,7 +378,7 @@ impl App {
 
     /// The busy state as drawn (see `scan_shown`).
     fn busy_shown(&self) -> bool {
-        self.job.is_some() || self.scan_shown()
+        self.job.is_some() || self.scan_shown() || self.benchmark.lock().unwrap().running()
     }
 
     fn log(&mut self, line: impl Into<String>) {
@@ -571,6 +584,7 @@ impl App {
                     } else {
                         format!("{saved} {noun}, {failed} failed.")
                     };
+                    self.log(job.meter.stats().summary());
                     self.log(text.clone());
                     let detail = if failed > 0 {
                         format!("{text}\n\nThe log below says what went wrong.")
@@ -640,6 +654,7 @@ impl App {
         opts.replace = existing;
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
+        let meter = opts.meter.clone();
         let (c2, wake) = (cancel.clone(), ctx.clone());
         std::thread::spawn(move || {
             rip::save_titles(&snap, &dir, &opts, &c2, &tx, &|| {
@@ -647,6 +662,8 @@ impl App {
             })
         });
         self.job = Some(Job {
+            _preview: None,
+            meter,
             rx,
             cancel,
             current: 0.0,
@@ -704,6 +721,7 @@ impl App {
         let opts = self.settings.rip_options();
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
+        let meter = opts.meter.clone();
         let (c2, wake) = (cancel.clone(), ctx.clone());
         std::thread::spawn(move || {
             rip::backup_disc(&snap, &dir, &opts, &c2, &tx, &|| {
@@ -711,6 +729,8 @@ impl App {
             })
         });
         self.job = Some(Job {
+            _preview: None,
+            meter,
             rx,
             cancel,
             current: 0.0,
@@ -852,7 +872,7 @@ impl App {
     fn act(&mut self, action: Action, ctx: &egui::Context) {
         // While a source is being read the buttons are not greyed at once (see `scan_shown`);
         // a click in that moment does nothing.
-        if self.tools.open {
+        if self.tools.open || self.benchmark.lock().unwrap().running() {
             return;
         }
         if self.scan.is_some()
@@ -987,7 +1007,7 @@ impl App {
                 }
             }
             Action::Settings => {
-                self.chat.begin_settings();
+                self.chat.lock().unwrap().begin_settings();
                 self.draft = self.settings.clone();
                 self.show_settings = true;
             }
@@ -1143,6 +1163,17 @@ impl App {
                     ));
                 }
             }
+            if ui
+                .button("Benchmark")
+                .on_hover_text("Measure read speed in a separate window")
+                .clicked()
+            {
+                self.benchmark.lock().unwrap().launch(
+                    ui.ctx(),
+                    self.drives.get(self.drive_index),
+                    self.testing(),
+                );
+            }
             if ui.button("Disc keys").clicked() {
                 self.settings_tab = SettingsTab::Keys;
                 actions.push(Action::Settings);
@@ -1175,7 +1206,7 @@ impl App {
                 .on_hover_text("Open chat in a separate window")
                 .clicked()
             {
-                self.chat.launch(ui.ctx());
+                self.chat.lock().unwrap().launch(ui.ctx());
             }
             let help = ui.menu_button("Help", |ui| {
                 if ui.button("Connect an AI client…").clicked() {
@@ -1919,7 +1950,7 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.add_space(left);
             ui.allocate_ui_with_layout(
-                Vec2::new(width, 320.0),
+                Vec2::new(width, 355.0),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(width);
@@ -1952,6 +1983,29 @@ impl App {
                         };
                         let clock =
                             |s: u64| format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60);
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(250));
+                        let stats = job.meter.stats();
+                        look::row(
+                            ui,
+                            "Read speed",
+                            &format!(
+                                "{:.1} MB/s now   ·   {:.1} average   ·   {} peak",
+                                stats.recent,
+                                stats.average,
+                                stats.peak_text()
+                            ),
+                        );
+                        look::row(
+                            ui,
+                            "Source reads",
+                            &format!(
+                                "{:.1} MB   ·   {} errors   ·   {} retries",
+                                stats.bytes as f64 / 1e6,
+                                stats.errors,
+                                stats.retries
+                            ),
+                        );
                         look::row(ui, "Elapsed", &clock(elapsed));
                         look::row(
                             ui,
@@ -2003,7 +2057,7 @@ impl App {
         if new.theme != self.settings.theme {
             look::set_theme(ctx, new.theme);
         }
-        self.chat.apply(&self.settings.ai, &new.ai);
+        self.chat.lock().unwrap().apply(&self.settings.ai, &new.ai);
         self.settings = new.clone();
         self.draft = new;
         if !self.testing() {
@@ -2173,7 +2227,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new("Steps are separated by commas: +sel:… ticks, -sel:… unticks, =N:… sets the order weight. Words: all, video, audio, subtitle, favlang, nolang, mono, stereo, multi, lossy, lossless, havecore, single, or a language code such as eng. The first video track of a title always stays ticked.").color(p.muted).size(12.0)).wrap());
                     }
                     SettingsTab::Ai => {
-                        if self.chat.settings(ui,&mut d.ai) { launch_chat=true;apply=true;close=true; }
+                        if self.chat.lock().unwrap().settings(ui,&mut d.ai) { launch_chat=true;apply=true;close=true; }
                     }
                     SettingsTab::Keys => {
                         ui.label(look::heading("Disc keys you add yourself", 13.5).color(p.strong));
@@ -2208,7 +2262,7 @@ impl App {
                 if ui.button("Defaults").clicked() {
                     let keep = self.draft.clone();
                     self.draft = Settings::default();
-                    self.chat.end_settings();
+                    self.chat.lock().unwrap().end_settings();
                     self.draft.last_open_dir = keep.last_open_dir;
                     self.draft.drive_letter = keep.drive_letter;
                     self.draft.drive_maker = keep.drive_maker;
@@ -2244,11 +2298,11 @@ impl App {
             }
             self.apply_settings(ctx);
             if launch_chat {
-                self.chat.launch(ctx);
+                self.chat.lock().unwrap().launch(ctx);
             }
         }
         if close || dialog_escape(ctx) {
-            self.chat.end_settings();
+            self.chat.lock().unwrap().end_settings();
             self.show_settings = false;
         }
     }
@@ -2572,7 +2626,11 @@ impl eframe::App for App {
         }
         // eframe captures the root surface. Render the same chat layout directly
         // for --view chat --screenshot, without opening a second native window.
-        if self.screenshot.is_some() && self.chat.capture(ui, &self.settings.ai) {
+        if self.screenshot.is_some() && self.benchmark.lock().unwrap().capture(ui) {
+            self.handle_screenshot(&ctx);
+            return;
+        }
+        if self.screenshot.is_some() && self.chat.lock().unwrap().capture(ui, &self.settings.ai) {
             self.handle_screenshot(&ctx);
             return;
         }
@@ -2645,7 +2703,7 @@ impl eframe::App for App {
                     });
             }
         });
-        if self.chat.show(&ctx, &self.settings.ai) {
+        if crate::ai_ui::Chat::show(&self.chat, &ctx, &self.settings.ai) {
             self.settings_tab = SettingsTab::Ai;
             if !self.show_settings {
                 self.act(Action::Settings, &ctx);
@@ -2664,6 +2722,12 @@ impl eframe::App for App {
         for a in actions {
             self.act(a, &ctx);
         }
+        let available = !self.tools.open
+            && self.firmware_window.is_none()
+            && self.scan.is_none()
+            && self.job.is_none()
+            && !self.testing();
+        crate::benchmark_ui::Panel::show(&self.benchmark, &ctx, &self.drives, available);
         // When the screen has just changed (a click took effect, a dialog opened, the window got
         // another size) this frame was laid out from stale measurements. It is thrown away and
         // drawn again at once, so a half-updated picture is never shown.

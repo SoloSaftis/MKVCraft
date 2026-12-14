@@ -9,6 +9,48 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
+// A minimized Wayland parent can go indefinitely without another frame.
+// Remove a closed tool from the native output on its own frame, and keep it
+// removed until egui's next parent pass retires that viewport.
+#[derive(Default)]
+struct ClosedTools(std::collections::HashSet<egui::ViewportId>);
+
+impl egui::Plugin for ClosedTools {
+    fn debug_name(&self) -> &'static str {
+        "Closed tool windows"
+    }
+    fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+        self.0
+            .retain(|id| output.viewport_output.remove(id).is_some());
+    }
+}
+
+pub fn close_tool(ctx: &egui::Context, id: egui::ViewportId) {
+    if id != egui::ViewportId::ROOT {
+        ctx.plugin::<ClosedTools>().lock().0.insert(id);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
+pub fn reopen_tool(ctx: &egui::Context, id: egui::ViewportId) {
+    ctx.plugin::<ClosedTools>().lock().0.remove(&id);
+}
+
+/// Keep the desktop in charge of placement, button order and supported actions.
+/// The Wayland app ID must match this edition's desktop file and icon.
+pub fn native_window() -> egui::ViewportBuilder {
+    let builder = egui::ViewportBuilder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder
+        .with_app_id("mkvcraft")
+        .with_decorations(true)
+        .with_resizable(true)
+        .with_minimize_button(true)
+        .with_maximize_button(true)
+        .with_close_button(true);
+    builder
+}
+
 /// The colours of one theme.
 #[derive(Clone, Copy)]
 pub struct Pal {
@@ -149,6 +191,7 @@ fn install_fonts(ctx: &egui::Context) {
 
 /// Sets fonts, sizes, spacing and the colours of both themes. Called once at the start.
 pub fn install(ctx: &egui::Context) {
+    ctx.add_plugin(ClosedTools::default());
     install_fonts(ctx);
     for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
         let p = pal_for(dark);

@@ -31,6 +31,18 @@ In **Settings → Video**, choose the default output folder and the minimum titl
 
 The screenshots use a synthetic video with two audio tracks. When two selected titles would have the same filename, MKVCraft adds a suffix. The desktop app asks before replacing existing files. The command-line save operation refuses to overwrite them.
 
+## Drive benchmark
+
+Open **Benchmark** in the menu bar to measure local read speed in a separate window. Insert a data disc and select **Run disc test**, or use **Test a file** with a large file on the mounted disc. Stop other copies first. The file test also works on a hard drive or SSD. It measures the entire file access path and can include cached data.
+
+- **Quick sample** reads up to 128 MiB in each of three regions. **Full read** reads the entire source sequentially. Start, middle and end refer to logical offsets. Only enter layer start sectors if independently known, using 2,048-byte sectors and excluding zero.
+- Average MB/s includes seeks and retries. Peak uses completed intervals of at least a second. A dash indicates insufficient data. Read errors and retries are visible to the application. The drive may retry internally. On Linux a detected USB link rate is a theoretical ceiling and cannot diagnose the cause of a slowdown on its own.
+- **Stop** takes effect once the current system read returns. Only completed window tests enter the last ten results in `benchmarks.json` beside the settings. Comparisons match source description, capacity, mode and ranges. They cannot establish disc identity. Use the same medium, port and cache conditions. The history contains no file paths, disc labels or serial numbers.
+- Copy and backup progress show source bytes, recent speed, average, peak, errors and retries. These include time spent processing the copy. Output verification adds no source bytes. Use a full read for a separate baseline.
+- For a read-only file test with JSON output run `mkvcraft --benchmark-file "/path/to/sample.iso" --full`. Omit `--full` for sampling. This command does not save history.
+
+A benchmark cannot predict remaining drive life, verify LibreDrive or qualify a firmware change. Raw access may be unavailable on some drives, media or operating systems. Use a file on a mounted disc when possible. Never run the desktop application as root.
+
 ## AI chat
 
 Select **AI chat** on the menu bar to open a separate window. On first use, choose **Set up AI** or go to **Settings → AI** in the main window.
@@ -85,13 +97,13 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-Use the package for your distribution on an x86-64 desktop with glibc 2.35 or newer. Use a working graphics driver (Vulkan recommended), a desktop portal for file dialogs and normal user access to the disc. The packages are unsigned. Verify the checksum with the copy supplied by the distributor and use your system package manager. You can also run the matching command from the download directory.
+The table uses local 0.4.1 package names. For a published release use the actual version from its manifest. Use the package for your distribution on an x86-64 desktop with glibc 2.35 or newer. Use a working graphics driver (Vulkan recommended), a desktop portal for file dialogs and normal user access to the disc. The packages are unsigned. Verify the checksum with the copy supplied by the distributor and use your system package manager. You can also run the matching command from the download directory.
 
 | Distribution | Installation |
 | --- | --- |
-| Ubuntu | `sudo apt install ./mkvcraft_0.3.0-1_amd64.deb` |
-| Fedora | `sudo dnf install ./mkvcraft-0.3.0-1.x86_64.rpm` |
-| CachyOS | `sudo pacman -U ./mkvcraft-0.3.0-1-x86_64.pkg.tar.zst` |
+| Ubuntu | `sudo apt install ./mkvcraft_0.4.1-1_amd64.deb` |
+| Fedora | `sudo dnf install ./mkvcraft-0.4.1-1.x86_64.rpm` |
+| CachyOS | `sudo pacman -U ./mkvcraft-0.4.1-1-x86_64.pkg.tar.zst` |
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 

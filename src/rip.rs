@@ -46,6 +46,7 @@ pub enum Event {
 
 #[derive(Clone, Debug)]
 pub struct RipOptions {
+    pub meter: crate::benchmark::Meter,
     /// How many times a failed read is tried again before the title is given up.
     pub retry_count: u32,
     /// Read buffer in bytes; 0 picks the default.
@@ -57,6 +58,7 @@ pub struct RipOptions {
 impl Default for RipOptions {
     fn default() -> Self {
         Self {
+            meter: Default::default(),
             retry_count: 5,
             buffer_bytes: 0,
             replace: Vec::new(),
@@ -74,14 +76,16 @@ pub fn stamp_diff(a: i64, base: i64) -> i64 {
     }
 }
 
-fn read_retry(
+pub(crate) fn read_retry(
     f: &mut dyn crate::vfs::ReadSeek,
     pos: u64,
     buf: &mut [u8],
-    retries: u32,
+    opts: &RipOptions,
     cancel: &AtomicBool,
     log: &mut dyn FnMut(String),
 ) -> io::Result<usize> {
+    let retries = opts.retry_count;
+    opts.meter.read(0);
     let mut attempt = 0;
     // A drive that keeps saying "interrupted" must not spin for ever.
     let mut interrupted = 0u32;
@@ -89,10 +93,20 @@ fn read_retry(
         if cancel.load(AtomicOrdering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
         }
+        if attempt > 0 || interrupted > 0 {
+            opts.meter.retry();
+        }
         match f.read(buf) {
-            Ok(n) => return Ok(n),
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(e),
+            Ok(n) => {
+                opts.meter.read(n);
+                return Ok(n);
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                opts.meter.error();
+                return Err(e);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                opts.meter.error();
                 interrupted += 1;
                 if interrupted > 1000 {
                     return Err(io::Error::other("the drive keeps interrupting the read"));
@@ -100,6 +114,7 @@ fn read_retry(
                 continue;
             }
             Err(e) => {
+                opts.meter.error();
                 attempt += 1;
                 if attempt > retries {
                     return Err(e);
@@ -559,7 +574,7 @@ fn write_title<W: Write + Seek>(
             if cancel.load(AtomicOrdering::Relaxed) {
                 return Err("Stopped.".into());
             }
-            let n = read_retry(f.as_mut(), pos, &mut buf, opts.retry_count, cancel, log)
+            let n = read_retry(f.as_mut(), pos, &mut buf, opts, cancel, log)
                 .map_err(|e| format!("Reading {path} failed at byte {pos}: {e}"))?;
             let eof = n == 0;
             if eof && pos < *size {
@@ -1173,15 +1188,8 @@ pub fn backup_disc(
                 if cancel.load(AtomicOrdering::Relaxed) {
                     return Err("stopped".into());
                 }
-                let n = read_retry(
-                    src.as_mut(),
-                    pos,
-                    &mut buf,
-                    opts.retry_count,
-                    cancel,
-                    &mut log,
-                )
-                .map_err(|e| format!("read failed at byte {pos}: {e}"))?;
+                let n = read_retry(src.as_mut(), pos, &mut buf, opts, cancel, &mut log)
+                    .map_err(|e| format!("read failed at byte {pos}: {e}"))?;
                 if n == 0 {
                     break;
                 }
@@ -1405,7 +1413,14 @@ mod tests {
         let mut log = |_: String| {};
         let start = std::time::Instant::now();
         // With Stop already asked, it must return straight away, not sit through the back-off.
-        let out = read_retry(&mut r, 0, &mut buf, 99, &cancel, &mut log);
+        let out = read_retry(
+            &mut r,
+            0,
+            &mut buf,
+            &RipOptions::default(),
+            &cancel,
+            &mut log,
+        );
         assert!(out.is_err());
         assert!(
             start.elapsed() < std::time::Duration::from_secs(1),

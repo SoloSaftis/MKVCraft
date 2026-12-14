@@ -1,5 +1,6 @@
 """Check trusted local MKVCraft packages and optionally install for this user."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -15,8 +16,8 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 LOCAL = PROJECT.parent / "MKVCraft-internal" / "Local"
 EDITIONS = {
-    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.0"),
-    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.0"),
+    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.1"),
+    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.1"),
 }
 MIB = 1024 * 1024
 
@@ -54,8 +55,10 @@ def check_library():
     print(f"Checked {len(seen)} files against the local index.")
 
 
-def unpack(edition, stage, prefix, legacy=False):
+def unpack(edition, stage, prefix, legacy=False, previous=False):
     folder, name, version = EDITIONS[edition]
+    if previous:
+        version = "0.4.0"
     if legacy:
         version = "0.3.0" if edition == "public" else "0.3.1"
     filename = f"{name}_{version}-1_amd64.deb"
@@ -149,7 +152,9 @@ def install(stage, prefix, files):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edition", choices=["both", *EDITIONS], default="both")
-    parser.add_argument("--legacy", action="store_true", help="use the earlier 0.3.0 public / 0.3.1 Personal packages")
+    versions = parser.add_mutually_exclusive_group()
+    versions.add_argument("--previous", action="store_true", help="use restored local 0.4.0 packages")
+    versions.add_argument("--legacy", action="store_true", help="use the earlier 0.3.0 public / 0.3.1 Personal packages")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check without installing (default)")
     mode.add_argument("--install", action="store_true", help="install under ~/.local")
@@ -161,6 +166,12 @@ def main():
     require(libc == "glibc" and tuple(map(int, version.split(".")[:2])) >= (2, 35),
             "Requires glibc 2.35 or newer")
     require(shutil.which("ar"), "Install binutils for ar")
+    if os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        try:
+            ctypes.CDLL("libxkbcommon-x11.so.0")
+        except OSError as error:
+            raise ValueError("X11 needs libxkbcommon-x11-0 (Ubuntu) or libxkbcommon-x11 "
+                             "(Fedora and Arch). Install it using the system package manager.") from error
     home = Path.home().resolve()
     require(not re.search(r'["$%\x60\\\x00-\x1f]', str(home)), "Unsupported home directory name")
     prefix = home / ".local"
@@ -173,9 +184,19 @@ def main():
         stage = Path(folder)
         files = []
         for edition in editions:
-            files.extend(unpack(edition, stage, prefix, args.legacy))
+            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous))
         for edition in editions:
             smoke_test(edition, stage)
+            if not (args.legacy or args.previous):
+                binary = stage / "bin" / EDITIONS[edition][1]
+                # Measure the staged program itself. No hardware or user media is opened.
+                result = json.loads(subprocess.check_output(
+                    [binary, "--benchmark-file", binary, "--full"], timeout=60))
+                stats = result["stats"]
+                require(result["full"] is True and stats["bytes"] == binary.stat().st_size
+                        and stats["errors"] == 0 and stats["retries"] == 0,
+                        f"Read benchmark failed for {edition}")
+                print(f"{edition} read benchmark passed")
         if args.install:
             install(stage, prefix, files)
         else:

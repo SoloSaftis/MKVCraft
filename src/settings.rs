@@ -101,6 +101,10 @@ fn settings_path_for(name: &str) -> Option<PathBuf> {
     Some(base.join(name).join("settings.conf"))
 }
 
+pub(crate) fn benchmark_path() -> Option<PathBuf> {
+    Some(settings_path()?.with_file_name("benchmarks.json"))
+}
+
 fn settings_path() -> Option<PathBuf> {
     settings_path_for("MKVCraft")
 }

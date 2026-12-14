@@ -9,6 +9,7 @@ use std::{sync::mpsc::TryRecvError, time::Duration};
 #[derive(Default)]
 pub struct Chat {
     open: bool,
+    requested_settings: bool,
     key: Secret,
     draft: Secret,
     key_edit: u64,
@@ -38,6 +39,7 @@ impl Chat {
         if self.open {
             ctx.send_viewport_cmd_to(id(), egui::ViewportCommand::Focus);
         }
+        look::reopen_tool(ctx, id());
         self.open = true;
         self.focus = true;
         ctx.request_repaint();
@@ -276,38 +278,57 @@ impl Chat {
             Err(e) => self.error = Some(e),
         }
     }
-    pub fn show(&mut self, ctx: &egui::Context, c: &Config) -> bool {
-        self.poll(ctx);
-        if !self.open {
+    pub fn show(
+        shared: &std::sync::Arc<std::sync::Mutex<Self>>,
+        ctx: &egui::Context,
+        c: &Config,
+    ) -> bool {
+        let mut state = shared.lock().unwrap();
+        state.poll(ctx);
+        if !state.open {
             return false;
         }
-        let mut settings = false;
-        let mut builder = egui::ViewportBuilder::default()
+        let requested = std::mem::take(&mut state.requested_settings);
+        let mut builder = crate::look::native_window()
             .with_title("MKVCraft • AI chat")
             .with_inner_size([660., 700.])
             .with_min_inner_size([440., 460.]);
-        if self.icon.is_none() {
-            self.icon =
+        if state.icon.is_none() {
+            state.icon =
                 eframe::icon_data::from_png_bytes(include_bytes!("../packaging/mkvcraft.png"))
                     .ok()
                     .map(std::sync::Arc::new);
         }
-        if let Some(icon) = &self.icon {
+        if let Some(icon) = &state.icon {
             builder = builder.with_icon(icon.clone());
         }
-        ctx.show_viewport_immediate(id(), builder, |ui, _| {
+        // Wayland can suspend the main surface when minimized. This window
+        // must process its own input, worker results and close requests.
+        drop(state);
+        let shared = shared.clone();
+        let config = c.clone();
+        ctx.show_viewport_deferred(id(), builder, move |ui, _| {
+            let mut state = shared.lock().unwrap();
             if ui.input(|i| i.viewport().close_requested()) {
-                self.open = false;
-                self.reset();
+                state.open = false;
+                state.reset();
+                look::close_tool(ui.ctx(), id());
                 return;
             }
-            self.draw(ui, c, &mut settings, false);
+            if !state.open {
+                return;
+            }
+            state.poll(ui.ctx());
+            let mut settings = false;
+            state.draw(ui, &config, &mut settings, false);
+            if settings {
+                state.requested_settings = true;
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                ui.ctx()
+                    .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            }
         });
-        if settings {
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
-        settings
+        requested
     }
     fn draw(&mut self, ui: &mut egui::Ui, c: &Config, settings: &mut bool, capture: bool) {
         let p = look::pal(ui);

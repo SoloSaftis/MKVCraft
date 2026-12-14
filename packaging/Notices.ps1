@@ -29,9 +29,15 @@ foreach ($p in ($packages | Where-Object source | Sort-Object name,version -Uniq
         $licenses[$hash].Sources += "$($p.name) $($p.version) / $($file.Name)"
     }
 }
+# The Adwaita title renderer includes this fallback font in addition to its MIT code.
+[void]$document.AppendLine('sctk-adwaita / Cantarell-Regular.ttf')
+[void]$document.AppendLine('Copyright (c) 2009-2011, Understanding Limited (dave@understandinglimited.com),')
+[void]$document.AppendLine('Copyright (c) 2010-2011, Jakub Steiner (jimmac@gmail.com).')
+[void]$document.AppendLine('SIL Open Font License, Version 1.1. See the full SIL OPEN FONT LICENSE below.')
 foreach ($entry in $licenses.Values) {
     [void]$document.AppendLine("`n---------------------------------------------------------------")
     [void]$document.AppendLine(($entry.Sources -join "`n"))
     [void]$document.AppendLine("`n"+$entry.Body)
 }
+if (!$document.ToString().Contains('SIL OPEN FONT LICENSE Version 1.1')) { throw 'Missing font license text.' }
 [IO.File]::WriteAllText((Join-Path $PWD 'THIRD-PARTY.txt'),$document.ToString(),[Text.UTF8Encoding]::new($false))

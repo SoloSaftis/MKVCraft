@@ -78,7 +78,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: {MAINTAINER}
 Installed-Size: {(size+1023)//1024}
-Depends: libc6 (>= 2.35), libgcc-s1, libvulkan1, libxkbcommon0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal
+Depends: libc6 (>= 2.35), libgcc-s1, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal
 Recommends: mesa-vulkan-drivers, xdg-utils
 Description: {DESCRIPTION}
  Supports UDF images, local disc folders and optical drives.
@@ -112,6 +112,7 @@ depend = glibc>=2.35
 depend = gcc-libs
 depend = vulkan-icd-loader
 depend = libxkbcommon
+depend = libxkbcommon-x11
 depend = wayland
 depend = libx11
 depend = libxcursor
@@ -171,7 +172,7 @@ def rpm(files, stamp):
     paths = ["/"+p for p in files]
     dirs = sorted({path.rsplit("/", 1)[0]+"/" for path in paths})
     sizes = [len(data) for data, _ in files.values()]
-    requires = ["glibc", "libgcc", "vulkan-loader", "libxkbcommon", "libwayland-client",
+    requires = ["glibc", "libgcc", "vulkan-loader", "libxkbcommon", "libxkbcommon-x11", "libwayland-client",
                 "libX11", "libXcursor", "libXi", "libXrandr", "xdg-desktop-portal", "xdg-utils"]
     raw = cpio(files, stamp)
     payload = gzip.compress(raw, compresslevel=9, mtime=0)
@@ -199,7 +200,8 @@ def rpm(files, stamp):
     body = header + payload
     sig = rpm_header(62, {
         269: (6, hashlib.sha1(header, usedforsecurity=False).hexdigest()),
-        272: (6, sha(header)), 1000: (4, len(body)),
+        # RPMSIGTAG_SHA256 is HEADER_SIGBASE + 17. The preceding tag is reserved.
+        273: (6, sha(header)), 1000: (4, len(body)),
         1004: (7, hashlib.md5(body, usedforsecurity=False).digest()), 1007: (4, len(raw))
     })
     lead = struct.pack(">4sBBHH66sHH16x", b"\xed\xab\xee\xdb", 3, 0, 0, 1,

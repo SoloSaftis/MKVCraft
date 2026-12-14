@@ -24,7 +24,7 @@ class SetupTest(unittest.TestCase):
         folder = base / "MKVCraft/installers/Linux"
         folder.mkdir(parents=True)
         self.manifest = folder / "SHA256SUMS"
-        self.deb = folder / "mkvcraft_0.4.0-1_amd64.deb"
+        self.deb = folder / "mkvcraft_0.4.1-1_amd64.deb"
         for target in (self.manifest, self.deb):
             shutil.copyfile(ROOT / "installers/Linux" / target.name, target)
 
@@ -40,7 +40,8 @@ class SetupTest(unittest.TestCase):
         return result.stdout
 
     def test_check_and_install_twice(self):
-        self.setup_app("--edition", "public", "--check")
+        report = self.setup_app("--edition", "public", "--check")
+        self.assertIn("public read benchmark passed", report)
         self.assertFalse(self.binary.exists())
         self.setup_app("--edition", "public", "--install")
         self.assertTrue(os.access(self.binary, os.X_OK))
@@ -49,6 +50,22 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(self.binary.stat().st_ino, inode)
         launcher = self.home / ".local/share/applications/mkvcraft.desktop"
         self.assertIn(f'Exec="{self.binary}"', launcher.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(shutil.which("rpm"), "rpm is unavailable")
+    def test_rpm_header_and_payload_sha256(self):
+        rpm = ROOT / "installers/Linux/mkvcraft-0.4.1-1.x86_64.rpm"
+        if not rpm.is_file():
+            self.skipTest("No RPM in this DEB-only transfer")
+        result = subprocess.run(["rpm", "-Kv", rpm], timeout=30, capture_output=True,
+                                text=True, env=dict(os.environ, LC_ALL="C"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Header SHA256 digest: OK", result.stdout)
+        self.assertIn("Payload SHA256 digest: OK", result.stdout)
+
+    def test_requires_explicit_version(self):
+        self.setup_app("--edition", "public", "--previous", error="0.4.0")
+        self.setup_app("--edition", "public", "--legacy", error="0.3.0")
+        self.assertFalse(self.binary.exists())
 
     def test_missing_personal_leaves_public_uninstalled(self):
         self.setup_app("--install", error="Need ")

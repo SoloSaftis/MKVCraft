@@ -467,6 +467,52 @@ mod win {
     }
 }
 
+/// Open only a rediscovered optical device for read-only data-sector measurements.
+pub(crate) fn benchmark_device(letter: &str) -> std::io::Result<(std::fs::File, u64, Option<u32>)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr::null_mut;
+        if letter.len() != 2 || !letter.as_bytes()[0].is_ascii_uppercase() || !letter.ends_with(':')
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let device = std::fs::File::open(format!(r"\\.\{letter}"))?;
+        let mut bytes = 0i64;
+        let mut returned = 0;
+        // SAFETY: synchronous IOCTL_DISK_GET_LENGTH_INFO with a live file and
+        // exactly one writable LARGE_INTEGER. No input or overlapped request.
+        let ok = unsafe {
+            win::DeviceIoControl(
+                device.as_raw_handle() as isize,
+                0x0007405c,
+                null_mut(),
+                0,
+                (&mut bytes as *mut i64).cast(),
+                8,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if returned != 8 || bytes <= 0 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok((device, bytes as u64, None))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_drive::benchmark_device(letter)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = letter;
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// The optical drives of this computer.
 pub fn optical_drives() -> Vec<Drive> {
     #[cfg(windows)]

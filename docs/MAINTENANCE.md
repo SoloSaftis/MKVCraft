@@ -20,6 +20,7 @@ The Windows offline pack lacks Personal's full inventory search and extra MCP to
 | --- | --- |
 | Startup, window, settings | `src/main.rs`, `ui.rs`, `settings.rs` and `uitest.rs`. Check launch arguments, first run and shared settings. |
 | Disc and file input | `src/source.rs`, `linux_drive.rs`, `udf.rs`, `vfs.rs` and `bd.rs`. Test missing permissions and malformed input. |
+| Read benchmark | `src/benchmark.rs`, `benchmark_ui.rs` and the read loop in `rip.rs`. Test exact byte counts, cancellation, retries, invalid ranges, standalone window and setup smoke test with generated files only. |
 | Output | `src/select.rs`, `rip.rs`, `ts.rs` and `mkv.rs`. Test selected tracks, collisions and cancellation. |
 | AI and MCP | `src/ai.rs`, `ai_ui.rs`, `mcp*.rs` and `tests/mcp.rs`. Check default denials, path containment, cancellation, network grants and secret handling. |
 | Drive support | `src/drive_tools.rs`, `firmware.rs`, `firmware_archive.rs`, `build.rs` and `firmware/*.tsv`. Review model, revision, platform, destination, origin, length and hash together. |
@@ -85,6 +86,7 @@ If building your own equivalent from public source, you must supply the addition
 ## Review and release
 
 - Exercise a small authorized sample with multiple tracks. Scan, select, save to a new folder and decode the result. Check a refused overwrite, cancellation and missing input. Verify MCP denies ungranted actions. Test chat with a controlled endpoint and a failed connection. Review screenshots for paths, credentials and identifying information.
+- Run each edition on native Wayland with X11 disabled under both Mutter and KWin. Check the desktop file ID, window controls and child close. Test X11 separately. Validate all native formats using their own package managers in disposable systems, including removal. Confirm both SHA-256 digests with `rpm -Kv`. Plain archive extraction does not exercise package policy.
 - For setup changes, run `python3 tests/setup_linux.py` on Linux with the trusted public DEB and its manifest in place. The tests use temporary home directories. Then test both editions together in a disposable profile. Run checks before installation, repeat installation and validate the desktop entries. Missing packages, duplicate checksum entries, changed bytes, symlink destinations and conflicting files must fail without replacing files.
 - After dependency changes, fetch locked dependencies for both target triples and run `./packaging/Notices.ps1` in PowerShell 7. Review upstream terms, retained notices and the diff. The catalogue license does not cover firmware payloads.
 - Review `git diff --check`, `git diff --cached --check`, `git diff --cached --stat` and the actual staged diff. Run `gitleaks git --redact --log-opts="--all" .` after committing. Scan only reviewed release material. Check the branch, remote owner, repository visibility and authorization before pushing. Never rely on ignore rules alone.
