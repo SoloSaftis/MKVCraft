@@ -1,4 +1,6 @@
-# MKVCraft
+# <img src="packaging/mkvcraft.png" width="42" alt=""> MKVCraft
+
+[Download the latest release](https://github.com/SoloSaftis/MKVCraft/releases/latest) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
@@ -23,25 +25,89 @@ In **Settings → Video**, choose the default output folder and the minimum titl
 
 The screenshots use a synthetic video with two audio tracks. When two selected titles would have the same filename, MKVCraft adds a suffix. The desktop app asks before replacing existing files. The command-line save operation refuses to overwrite them.
 
+## AI chat
+
+Select **AI chat** on the menu bar to open a separate window. On first use, choose **Set up AI** or go to **Settings → AI** in the main window.
+
+1. Pick a provider or enter a trusted OpenAI-compatible base URL. Ollama and LM Studio run locally when you have installed a server and loaded a model. Remote servers require HTTPS. Use a base address without credentials or a query string.
+2. For a hosted service, paste your own API key in the masked field. A blank field uses the environment variable shown for that exact preset, if available. MKVCraft saves the address and model ID. Pasted keys last only for this app session.
+3. Select **Load models** to contact the server and choose an available model, or enter a chat model ID manually. Select **Save and open chat**.
+4. Type your question and press **Send** or **Ctrl+Enter**. Use **Stop** to discard an unfinished answer. The provider may continue processing a request already sent.
+
+![AI settings with a local Ollama example](docs/screenshots/ai.png)
+
+![Separate MKVCraft chat window with starter questions](docs/screenshots/chat.png)
+
+Chat sends a short instruction and the conversation to your chosen provider. Up to 20 recent turns are kept in memory, subject to size limits. **New chat**, changing the connection or closing the chat window clears the conversation in the app. Providers may retain messages and charge for use. Chat does not automatically inspect discs, attach logs or run commands. Never share secrets or rely on a model to approve a firmware change. For automation with explicit permissions, use the separate MCP server below.
+
+Provider presets and streaming support were adapted from [Craft Anything](https://github.com/storytold/craft-anything) under its [MIT license](packaging/craft-anything-MIT.txt).
+
+## Connect an AI client
+
+Choose **Help → Connect an AI client**. Select only the folders and permissions you need, then use **Copy MCP configuration**. Merge the server entry into your trusted client's settings and reconnect. The copied text contains local paths.
+
+![MKVCraft's local AI client setup with optional permissions turned off](docs/screenshots/mcp.png)
+
+The client starts `MKVCraft --mcp` over standard input and output. There is no listening port. For clients that accept JSON, this example starts with all optional permissions off. Replace the executable path with your installation location.
+
+```json
+{
+  "mcpServers": {
+    "mkvcraft": {
+      "command": "C:\\Apps\\MKVCraft\\MKVCraft.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Start with `capabilities`. Add launch arguments only for the tasks you want to enable. Use existing absolute paths for two separate folders. Keep private files and links out of both, and avoid sharing folders that other users can modify.
+
+| Task | Tools | Access |
+| --- | --- | --- |
+| Check local settings and support | `capabilities`, `probe_libmmbd`, `firmware_self_test`, `firmware_catalog`, `firmware_library` | Built in. The library tool lists embedded images only. |
+| Inspect a disc or file | `scan`, `check_disc` | `--input DIR` for relative paths or `--allow-drives` for a detected optical drive |
+| Export and track work | `save`, `backup`, `job_status`, `stop` | Exports also need `--output DIR`. Each job writes to a new subfolder. |
+| Inspect or operate drives | `drives`, `drive_info`, `eject`, `close_tray` | `--allow-drives` for information. `--allow-tray` includes drive access and permits physical tray movement. |
+| Check local firmware | `firmware_identify`, `firmware_import`, `firmware_extract` | Identification reads from input. Import reads a full archive from input and writes to output. Extraction needs a private offline build and output. |
+| Use the network | `check_updates`, `firmware_sync` | `--allow-network`. Sync also requires an output folder. |
+| Use the desktop | `open`, `screenshot`, `ui_test` | `--allow-ui`. Captures and tests also require output. The desktop can discover devices and show local settings, paths and drive details. |
+
+For example, grant input and output, ask the client to scan `movie.ts`, select the desired title and tracks, then save them in a new folder. Poll `job_status` for the result. Pass the active job ID to `stop` to cancel it. Check for partial output before retrying. Treat media metadata as untrusted. Review what your client sends to its AI provider.
+
+Firmware writes require the desktop safety checks and manual confirmation. There is no MCP tool for flashing, running shell commands or retrieving keys.
+
 ## Linux installation
 
-Use the package for your distribution on an x86-64 desktop with glibc 2.35 or newer. You need a working Vulkan driver, a desktop portal for file dialogs and access to the disc. The local packages are unsigned. Verify the checksum with the copy supplied by the distributor and use your system package manager. You can also run the matching command from the download directory.
+Use the package for your distribution on an x86-64 desktop with glibc 2.35 or newer. You need a working Vulkan driver, a desktop portal for file dialogs and access to the disc. The packages are unsigned. Verify the checksum with the copy supplied by the distributor and use your system package manager. You can also run the matching command from the download directory.
 
 | Distribution | Installation |
 | --- | --- |
-| Ubuntu | `sudo apt install ./mkvcraft_0.2.1-1_amd64.deb` |
-| Fedora | `sudo dnf install ./mkvcraft-0.2.1-1.x86_64.rpm` |
-| CachyOS | `sudo pacman -U ./mkvcraft-0.2.1-1-x86_64.pkg.tar.zst` |
+| Ubuntu | `sudo apt install ./mkvcraft_0.3.0-1_amd64.deb` |
+| Fedora | `sudo dnf install ./mkvcraft-0.3.0-1.x86_64.rpm` |
+| CachyOS | `sudo pacman -U ./mkvcraft-0.3.0-1-x86_64.pkg.tar.zst` |
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
-Linux supports offline firmware checks and identifying local files. The verified flashing and LibreDrive reporting utilities require Windows. The Linux packages have been assembled and inspected on a Windows host. Installation, the Linux desktop and physical drive operation need testing on the target systems.
+Linux supports offline firmware tests and identifying local files over MCP. The verified flashing and LibreDrive reporting utilities require Windows. The Linux packages have been assembled and inspected on a Windows host. Installation, the Linux desktop and physical drive operation need testing on the target systems.
 
 ## Firmware
+
+**Keep the installed firmware if LibreDrive works.** LibreDrive support and UHD reading are separate capabilities. Before considering an update, check the current [MakeMKV SDF data](https://forum.makemkv.com/forum/viewtopic.php?f=19&t=39869) and try a UHD disc you are authorized to back up.
+
+MKVCraft limits targets to 58 OEM packages across 12 Pioneer model IDs. The [reviewed list](firmware/libredrive.tsv) pins a package hash, model, revision, platform and destination ID. Each entry has a matching [MakeMKV SDF listing](https://forum.makemkv.com/forum/viewtopic.php?p=79712#p79712) and belongs to a native UHD family in the [community drive guide](https://forum.makemkv.com/forum/viewtopic.php?t=19634). An SDF entry documents support with the appropriate software. It does not certify a TAR, prove that an update will enable a specific unit or guarantee UHD playback. The larger publisher inventory is used internally to identify installed revisions. New entries require review of both sources, a unique package identity and regression tests.
+
+The desktop offers changes only for a physical drive reporting an explicit unsupported status with matching hardware evidence. Enabled, already listed and uncertain states block changes, as do downgrades and cross-model images. The same policy applies to the compatibility check before any write. General MCP catalogue results are documentation, not device-specific instructions.
 
 Start with **Firmware → Run offline safety tests**. The diagnostic uses synthetic drives. It does not perform an update or prove that a particular device can be flashed. Drive information depends on an optional supported installation of the diagnostic utility. Missing or unrecognized evidence blocks updates.
 
 Only use the firmware feature when necessary. Changing firmware can disable features or permanently damage a drive. Hardware writes are experimental. The program requires a matching OEM image, a verified helper, stable AC power, an empty drive, a backup and explicit confirmation. Never disconnect the drive or switch off power during installation. Firmware binaries and helper programs are not distributed here. Catalogue metadata and its MIT license are in the firmware directory.
+
+### Offline library
+
+**Download UHD library** may transfer approximately 1.5 GB from the publisher. Only reviewed packages are saved. Allow 150 MB for those files. You can also import a [publisher archive](https://github.com/freemkv/marketing/blob/main/scripts/firmware-release.md) with the MCP firmware_import tool. Each TAR must match the size and SHA-256 in the built-in catalogue. An interrupted import can leave verified files behind. A checksum match alone cannot establish safety for a particular drive.
+
+To use a local library from a checkout or portable copy, place the packages in **firmware/imported** beside **firmware/catalog.tsv** under the project or executable directory. Otherwise the app uses per-user storage. When a change is eligible, use **Choose library folder** to select a different directory. Keep the published TAR filenames intact.
 
 ## Development
 
@@ -66,5 +132,7 @@ Use current stable Rust, a C compiler and the usual X11 and Wayland development 
 ## Windows packaging
 
 With PowerShell 7 on Windows x64, run `./packaging/Windows.ps1`. This builds the release executable, runs the offline checks, creates two MSI packages and a portable ZIP, and checks their embedded bytes before writing SHA-256 checksums. Outputs are unsigned. Test installation, upgrade and removal on a clean Windows machine before distributing a release. Run `./packaging/Notices.ps1` after dependency changes to refresh the Windows and Linux dependency notices. The portable version uses the same user settings as the installed version.
+
+For a private Windows build only, use the -OfflinePack switch with a local firmware/pack.sha256 manifest. Each line contains a SHA-256 digest, two spaces and a relative path under Internal Desktop Drives/ or Slim External Drives/. The optional Pioneer/ subdirectory is supported. Only files on the reviewed LibreDrive UHD list are eligible for embedding. The build verifies their checksums. Keep the manifest, binaries and installers/Offline directory private. Ordinary release builds disable bundling.
 
 New public file types and directories need an explicit entry in `.gitignore`. Review staged changes before committing. Do not submit keys, discs, drive serial numbers, firmware dumps, logs or local settings in contributions or bug reports. Use only media and files you are authorized to use. MKVCraft is independent of drive manufacturers and external tool providers.
