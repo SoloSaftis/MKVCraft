@@ -1,0 +1,47 @@
+[package]
+name = "mkvcraft"
+version = "0.2.0"
+edition = "2021"
+publish = false
+autoexamples = false
+description = "Back up Blu-ray discs and save titles as MKV with local key database support"
+
+[[bin]]
+name = "MKVCraft"
+path = "src/main.rs"
+
+[dependencies]
+roxmltree = "0.21"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+sha2 = "0.10"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+zip = { version = "3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+serde_json = "1"
+aes = { version = "0.8.4", features = ["zeroize"] }
+cbc = { version = "0.1.2", features = ["zeroize"] }
+sha1 = "0.10"
+hex = "0.4"
+zeroize = "1"
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }
+rfd = "0.18"
+png = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30", default-features = false }
+
+[features]
+# Off by default: the app unlocks discs on its own (see aacs_pipeline.rs).
+# Turn on `mmbd` only when a licensed MakeMKV is installed and you want the
+# app to *also* try MakeMKV's native libmmbd backend as a second source.
+default = []
+mmbd = []
+
+# The reading and saving code is byte-heavy: keep it fast in every build.
+[profile.dev]
+opt-level = 2
+debug = false
+
+[profile.release]
+strip = true
+opt-level = 3

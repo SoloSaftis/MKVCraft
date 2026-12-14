@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Preserve upstream notices byte for byte, including their original spacing.
+THIRD-PARTY.txt -text -whitespace
