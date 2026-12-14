@@ -21,7 +21,7 @@ To run the app from this checkout, follow the [development instructions](#develo
 3. Select the titles, audio tracks and subtitles to save, choose a destination and select **Save titles**. Use **Back up** for a folder copy.
 4. Check the saved files before storing the original. Try a sample and verify playback on the intended player.
 
-The app saves settings in the current user's profile. On the first run it can reuse settings from Disc to MKV. The database path is stored locally. The update button checks a publication date and does not install a database or send disc identifiers. Opening the external website uses your browser.
+The app saves settings in the current user's profile. On the first run it can reuse settings from Disc to MKV. The database path is stored locally. The update button checks a publication date and does not install a database or send disc identifiers. The [FindVUK Online Database](https://fvonline-db.bplaced.net/) link opens in your browser.
 
 ## Output and preferences
 
