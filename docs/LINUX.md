@@ -1,6 +1,6 @@
 # Set up MKVCraft on a Linux PC
 
-**For educational purposes only.** This guide covers the local public and Personal 0.4.3 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) and an optional [live LibreDrive check](#live-libredrive-verification). Production writes are locked.
+**For educational purposes only.** This guide covers the public and local Personal 0.4.3 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) and an optional [live LibreDrive check](#live-libredrive-verification). Production writes are locked.
 
 ## Paste this into Codex
 
@@ -39,7 +39,7 @@ Copying both whole folders works. For a smaller transfer include the files shown
 
 Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu install `python3 binutils libxkbcommon-x11-0`. On Fedora or Arch use `python3 binutils libxkbcommon-x11` or `python binutils libxkbcommon-x11` respectively. The X11 keyboard library is necessary for X11 sessions and the X11 fallback on Wayland. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
 
-1. Compare package hashes against trusted originals. Use the trusted handover checksums for the local 0.4.3 builds. The v0.4.2 release manifest applies only to the older public release. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
+1. Compare package hashes against trusted originals. Use the [v0.4.3 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.3/SHA256SUMS.txt) for the public packages and the trusted handover checksums for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
 2. From the parent folder run the following commands in order. Stop on any failure.
 
 ```sh
@@ -62,7 +62,7 @@ For recovery from 0.4.3, close both apps and follow the removal instructions bel
 
 ## Live LibreDrive verification
 
-The local 0.4.3 Linux builds can read the selected drive's live status. The published 0.4.2 Linux builds only check the catalogue. Both checks are read-only. Never use a model name or a catalogue match as proof that LibreDrive is enabled.
+Version 0.4.3 supports live status checks. The native diagnostic and report parser have been tested separately. Verification on a physical optical drive is pending. Version 0.4.2 only checks the catalogue. Both checks are read-only. Never use a model name or a catalogue match as proof that LibreDrive is enabled.
 
 1. Install the native x86-64 [MakeMKV Linux release](https://forum.makemkv.com/forum/viewtopic.php?f=3&t=224) with its shared libraries, subject to the publisher's terms. Use the original **2.1.0 binary**. The publisher may specify a different version for the open-source libraries. A Flatpak alone, a wrapper script or a modified binary cannot provide the verified helper. The rest of MKVCraft works without it.
 2. As your normal desktop user, run the helper check below. It verifies the executable and runs the diagnostic version command without opening a drive. Substitute `mkvcraft-personal` for the Personal edition. Use the full path under `~/.local/bin` if needed.
@@ -101,7 +101,7 @@ For a Wayland-only check, launch `env -u DISPLAY "$HOME/.local/bin/mkvcraft"` in
 
 ## If you have only GitHub
 
-For a system installation use the [DEB, RPM or Arch package](../README.md#linux-installation). For per-user public setup, place the [public DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft_0.4.2-1_amd64.deb) and the [v0.4.2 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/SHA256SUMS.txt) in `installers/Linux`. Save the manifest there as `SHA256SUMS`. Add `--edition public --v042` to both setup commands for the published 0.4.2 packages. Use `--edition public` alone for a local 0.4.3 public transfer. Leave out `--verify-library` for a public-only installation. Use `--legacy` only when restoring v0.3.0 with its original manifest. Alternatively [build from source](MAINTENANCE.md).
+For a system installation use the [DEB, RPM or Arch package](../README.md#linux-installation). For per-user public setup, place the [public DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.3/mkvcraft_0.4.3-1_amd64.deb) and the [v0.4.3 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.3/SHA256SUMS.txt) in `installers/Linux`. Save the manifest there as `SHA256SUMS`. Add `--edition public` to both setup commands for 0.4.3. Leave out `--verify-library` for a public-only installation. Use `--legacy` only when restoring v0.3.0 with its original manifest. Alternatively [build from source](MAINTENANCE.md).
 
 If you moved an existing database from Windows, follow [Disc keys and KEYDB.cfg setup](keys/README.md) to select its Linux path.
 

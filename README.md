@@ -103,19 +103,19 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-Download one [MKVCraft 0.4.2 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.2) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
+Download one [MKVCraft 0.4.3 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.3) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
 
 | Distribution | Download | Install from the download directory |
 | --- | --- | --- |
-| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft_0.4.2-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.2-1_amd64.deb` |
-| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft-0.4.2-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.2-1.x86_64.rpm` |
-| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/mkvcraft-0.4.2-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.2-1-x86_64.pkg.tar.zst` |
+| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.3/mkvcraft_0.4.3-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.3-1_amd64.deb` |
+| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.3/mkvcraft-0.4.3-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.3-1.x86_64.rpm` |
+| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.3/mkvcraft-0.4.3-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.3-1-x86_64.pkg.tar.zst` |
 
-The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.2/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
+The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.3/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
-Linux includes native DriveCraft file checks and the SG_IO backend. The local 0.4.3 build adds [live LibreDrive reporting on Linux](docs/LINUX.md#live-libredrive-verification) with a separately installed native MakeMKV 2.1.0 diagnostic. The published 0.4.2 Linux release uses catalogue checks only. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
+Linux includes native DriveCraft file checks and the SG_IO backend. Version 0.4.3 adds [live LibreDrive reporting on Linux](docs/LINUX.md#live-libredrive-verification) with a separately installed native MakeMKV 2.1.0 diagnostic. The helper was tested in an isolated Linux environment. Physical drive testing is pending. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
 
 ## Firmware
 
