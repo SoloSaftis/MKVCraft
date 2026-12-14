@@ -1,6 +1,6 @@
 # Set up MKVCraft on a Linux PC
 
-**For educational purposes only.** This guide covers public 0.3.0 and Personal 0.3.1. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux has no live LibreDrive helper or firmware write support.
+**For educational purposes only.** This guide covers the local public and Personal 0.4.0 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) but lacks verified live LibreDrive evidence. Production writes are locked.
 
 ## Paste this into Codex
 
@@ -19,14 +19,14 @@ your-folder/
 │   ├── docs/
 │   ├── packaging/setup_linux.py
 │   └── installers/Linux/
-│       ├── mkvcraft_0.3.0-1_amd64.deb
+│       ├── mkvcraft_0.4.0-1_amd64.deb
 │       └── SHA256SUMS
 └── MKVCraft-internal/
     ├── AGENTS.md
     ├── HANDOVER.md
     └── Local/
         ├── My Versions/Linux/
-        │   ├── mkvcraft-personal_0.3.1-1_amd64.deb
+        │   ├── mkvcraft-personal_0.4.0-1_amd64.deb
         │   └── SHA256SUMS
         ├── Development/              (for rebuilding Personal)
         └── Firmware/                 (for rebuilding or verifying the archive)
@@ -39,7 +39,7 @@ Copying both whole folders works. For a smaller transfer include the files shown
 
 Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu the basic packages are `python3 binutils`. On Fedora or Arch use `python3 binutils` or `python binutils` respectively. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
 
-1. Compare package hashes against trusted originals. The public [v0.3.0 assets](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) list the public hashes. Use your separate backup or internal handover for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
+1. Compare package hashes against trusted originals. For local 0.4.0 packages use the original build manifests or your separate trusted backup. The [published v0.3.0 manifest](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) applies only to that older public release. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
 2. From the parent folder run the following commands in order. Stop on any failure.
 
 ```sh
@@ -71,7 +71,7 @@ The [setup script](../packaging/setup_linux.py) reads the fixed DEB payloads on 
 
 ## If you have only GitHub
 
-For public setup, download the exact public DEB and `SHA256SUMS.txt` from v0.3.0 into `installers/Linux`. Save a copy of the manifest there as `SHA256SUMS`. Use `--edition public` with both setup commands. Alternatively [build from source](MAINTENANCE.md). Use `--edition personal` for a Personal-only transfer.
+For public setup, download the exact public DEB and `SHA256SUMS.txt` from v0.3.0 into `installers/Linux`. Save a copy of the manifest there as `SHA256SUMS`. For that older build add `--legacy --edition public` to both setup commands. Do not mix manifests from different builds. Alternatively [build from source](MAINTENANCE.md). Use `--edition personal` for a Personal-only transfer.
 
 Neither repository supplies the personal executable, private source, firmware, keys or accounts. To reproduce Personal you must supply your own authorized materials and implementation or restore the private backup. See [edition requirements and rebuild instructions](MAINTENANCE.md#personal-edition). Never label a public binary as Personal to pass a missing-file check.
 

@@ -95,9 +95,11 @@ Use the package for your distribution on an x86-64 desktop with glibc 2.35 or ne
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
-Linux supports offline firmware tests and identifying local files over MCP. The verified flashing and LibreDrive reporting utilities require Windows. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
+Linux includes native DriveCraft file checks and the SG_IO backend. Live LibreDrive reporting requires the verified Windows diagnostic. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
 
 ## Firmware
+
+[DriveCraft setup and testing](docs/DRIVECRAFT.md) covers the native Rust engine in 0.4.0. Open **Firmware** to choose a package or back up a recognized drive. No external flasher or tool ZIP is required. Production writes remain locked pending physical qualification.
 
 **Keep the installed firmware if LibreDrive works.** LibreDrive support and UHD reading are separate capabilities. Before considering an update, check the current [MakeMKV SDF data](https://forum.makemkv.com/forum/viewtopic.php?f=19&t=39869) and try a UHD disc you are authorized to back up.
 
@@ -107,7 +109,7 @@ The desktop offers changes only for a physical drive reporting an explicit unsup
 
 Start with **Firmware → Run offline safety tests**. The diagnostic uses synthetic drives. It does not perform an update or prove that a particular device can be flashed. Drive information depends on an optional supported installation of the diagnostic utility. Missing or unrecognized evidence blocks updates.
 
-Only use the firmware feature when necessary. Changing firmware can disable features or permanently damage a drive. Hardware writes are experimental. The program requires a matching OEM image, a verified helper, stable AC power, an empty drive, a backup and explicit confirmation. Never disconnect the drive or switch off power during installation. Firmware binaries and helper programs are not distributed here. Catalogue metadata and its MIT license are in the firmware directory.
+Only use the firmware feature when necessary. Changing firmware can disable features or permanently damage a drive. The native transfer workflow requires qualified hardware, a matching OEM image, stable AC power, an empty drive, a verified backup and fresh explicit confirmation. Never disconnect the drive or switch off power during installation. Firmware binaries and helper programs are not distributed here. Catalogue metadata and its MIT license are in the firmware directory.
 
 ### Offline library
 
@@ -123,7 +125,7 @@ On Windows, use a current stable Rust MSVC toolchain and Windows build tools. Ru
 cargo build --locked
 cargo fmt --all --check
 cargo clippy --locked --tests --bin MKVCraft -- -D warnings
-cargo test --locked
+cargo test --locked --workspace
 .\target\debug\MKVCraft.exe --firmware-self-test
 ```
 

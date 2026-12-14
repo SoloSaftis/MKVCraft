@@ -2,6 +2,8 @@
 
 **For educational purposes only.** Use [project rules](../AGENTS.md) for every change. For installation without compilation use [Downloads](DOWNLOADS.md) or the [Linux transfer guide](LINUX.md).
 
+See [DriveCraft](DRIVECRAFT.md) for the native engine, test fixtures and hardware qualification requirements.
+
 ## Identify the edition
 
 | Edition | Source | Installed app | Embedded firmware |
@@ -37,7 +39,7 @@ Start in the chosen source root. Confirm `git rev-parse --show-toplevel` and `gi
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
+cargo test --workspace --locked --all-features
 cargo build --release --locked --all-features
 ```
 

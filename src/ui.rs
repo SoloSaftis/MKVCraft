@@ -104,6 +104,7 @@ impl Screenshot {
 }
 
 pub struct App {
+    firmware_window: Option<Receiver<Result<(), String>>>,
     tools: crate::drive_tools::Tools,
     report: crate::drive_tools::Report,
     updates: crate::updates::Updates,
@@ -230,6 +231,7 @@ impl App {
         }
         look::set_theme(&ctx, settings.theme);
         let mut app = Self {
+            firmware_window: None,
             tools: Default::default(),
             report: Default::default(),
             updates: Default::default(),
@@ -1133,7 +1135,13 @@ impl App {
                 .add_enabled(!busy, egui::Button::new("Firmware"))
                 .clicked()
             {
-                self.tools.open = true;
+                if self.testing() || self.disc.is_some() {
+                    self.tools.open = true;
+                } else {
+                    self.firmware_window = Some(crate::drive_tools::launch(
+                        self.drives.get(self.drive_index),
+                    ));
+                }
             }
             if ui.button("Disc keys").clicked() {
                 self.settings_tab = SettingsTab::Keys;
@@ -2538,6 +2546,30 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drawn_dark = ui.visuals().dark_mode;
+        if let Some(rx) = &self.firmware_window {
+            let result = match rx.try_recv() {
+                Ok(v) => v,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err("DriveCraft session interrupted. Check the drive.".into())
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(180));
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.35);
+                            ui.heading("DriveCraft is open");
+                            ui.label("Close the firmware window to return to MKVCraft.");
+                        });
+                    });
+                    return;
+                }
+            };
+            self.firmware_window = None;
+            self.report = Default::default();
+            if let Err(reason) = result {
+                self.message = Some(("DriveCraft".into(), reason));
+            }
+        }
         // eframe captures the root surface. Render the same chat layout directly
         // for --view chat --screenshot, without opening a second native window.
         if self.screenshot.is_some() && self.chat.capture(ui, &self.settings.ai) {
@@ -2621,12 +2653,12 @@ impl eframe::App for App {
         }
         self.settings_window(&ctx);
         self.dialogs(&ctx);
-        let testing = self.testing();
+        // Embedded views (screenshots, UI tests or an open source) are offline only.
         self.tools.show(
             &ctx,
             self.drives.get(self.drive_index),
             idle && self.disc.is_none(),
-            testing,
+            true,
             &mut self.report,
         );
         for a in actions {

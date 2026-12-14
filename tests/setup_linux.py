@@ -24,7 +24,7 @@ class SetupTest(unittest.TestCase):
         folder = base / "MKVCraft/installers/Linux"
         folder.mkdir(parents=True)
         self.manifest = folder / "SHA256SUMS"
-        self.deb = folder / "mkvcraft_0.3.0-1_amd64.deb"
+        self.deb = folder / "mkvcraft_0.4.0-1_amd64.deb"
         for target in (self.manifest, self.deb):
             shutil.copyfile(ROOT / "installers/Linux" / target.name, target)
 

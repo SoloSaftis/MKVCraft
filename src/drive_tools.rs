@@ -95,6 +95,108 @@ impl Report {
     }
 }
 
+/// The desktop launches its own binary as a dedicated GUI process. Only a
+/// non-reversible selection token crosses the process boundary. No command-line
+/// option accepts an operation, confirmation, source file or override.
+fn selection_token(d: &Drive) -> String {
+    use sha2::{Digest, Sha256};
+    let mut state = Sha256::new();
+    for field in [
+        &d.letter,
+        &d.info.maker,
+        &d.info.model,
+        &d.info.serial,
+        &d.info.firmware,
+        &d.info.bus,
+    ] {
+        state.update((field.len() as u64).to_le_bytes());
+        state.update(field.as_bytes());
+    }
+    hex::encode(state.finalize())
+}
+
+pub fn launch(drive: Option<&Drive>) -> mpsc::Receiver<Result<(), String>> {
+    let token = drive
+        .map(selection_token)
+        .unwrap_or_else(|| "offline".into());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> Result<(), String> {
+            // Pause the main process's monitor for the lifetime of the session.
+            let _guard = fw::DEVICE.lock().map_err(|_| "Drive busy.")?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let status = std::process::Command::new(exe)
+                .args(["--drivecraft-window", &token])
+                .stdin(std::process::Stdio::null())
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err("The DriveCraft window stopped unexpectedly. Check the drive before continuing.".into());
+            }
+            Ok(())
+        };
+        let _ = tx.send(run());
+    });
+    rx
+}
+
+pub struct Window {
+    token: String,
+    changes: mpsc::Receiver<Vec<Drive>>,
+    current: Option<Drive>,
+    tools: Tools,
+    report: Report,
+}
+impl Window {
+    pub fn new(cc: &eframe::CreationContext<'_>, token: String) -> Self {
+        look::install(&cc.egui_ctx);
+        look::set_theme(&cc.egui_ctx, crate::settings::Settings::load().theme);
+        let (tx, changes) = mpsc::sync_channel(1);
+        if token != "offline" {
+            let wake = cc.egui_ctx.clone();
+            std::thread::spawn(move || loop {
+                let drives = {
+                    let Ok(_guard) = fw::DEVICE.lock() else { break };
+                    crate::source::optical_drives()
+                };
+                if tx.send(drives).is_err() {
+                    break;
+                }
+                wake.request_repaint();
+                std::thread::sleep(Duration::from_secs(3));
+            });
+        }
+        Self {
+            token,
+            changes,
+            current: None,
+            tools: Tools {
+                open: true,
+                ..Default::default()
+            },
+            report: Report::default(),
+        }
+    }
+}
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        while let Ok(drives) = self.changes.try_recv() {
+            let mut matches = drives
+                .into_iter()
+                .filter(|d| selection_token(d) == self.token);
+            self.current = matches.next().filter(|_| matches.next().is_none());
+        }
+        self.report
+            .poll(&ctx, self.current.as_ref(), self.tools.pending.is_none());
+        self.tools
+            .show(&ctx, self.current.as_ref(), true, false, &mut self.report);
+        if !self.tools.open {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
 enum Done {
     Planned(Box<fw::Plan>),
     Complete(String),
@@ -103,10 +205,9 @@ type Response = Result<Done, String>;
 #[derive(Default)]
 pub struct Tools {
     pub open: bool,
-    input: Option<PathBuf>,
+    attempted: bool,
     library: Option<PathBuf>,
     selected_drive: Option<Drive>,
-    archive: Option<PathBuf>,
     plan: Option<Box<fw::Plan>>,
     phrase: String,
     consent: bool,
@@ -115,12 +216,6 @@ pub struct Tools {
     writing: bool,
     stop: Option<Arc<AtomicBool>>,
     progress: Option<mpsc::Receiver<(usize, usize)>>,
-}
-fn file_label(file: &Option<PathBuf>) -> String {
-    file.as_ref()
-        .and_then(|p| p.file_name())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "No file selected".into())
 }
 impl Tools {
     fn reset(&mut self) {
@@ -185,7 +280,7 @@ impl Tools {
         }
         if self.selected_drive.as_ref() != drive {
             self.selected_drive = drive.cloned();
-            self.input = None;
+            self.attempted = false;
             self.reset();
         }
         if self.plan.as_ref().is_some_and(|p| !p.valid(drive)) {
@@ -209,33 +304,64 @@ impl Tools {
                     ui.label(look::heading(format!("{}  {}   ·   {}",d.letter,d.info.name(),d.info.firmware),16.).color(p.strong));
                     ui.horizontal(|ui|{
                         ui.label(d.media_text());
-                        if ui.button("Refresh drive info").clicked(){*report=Report::default();}
+                        if ui.button("Refresh drive info").clicked(){self.reset();self.attempted=false;*report=Report::default();}
                     });
                     ui.collapsing("LibreDrive capabilities",|ui|report.draw(ui,d));
+                    if !testing && idle && fw::can_capture(d) && ui.button("Back up installed firmware…").clicked(){
+                        if let Some(parent)=rfd::FileDialog::new().set_title("Choose a private backup folder").pick_folder(){
+                            self.reset();
+                            self.attempted=true;
+                            let selected=d.clone();
+                            self.run("Reading installed firmware and checking the backup…",move||
+                                fw::capture_current(&selected,&parent).map(Done::Complete));
+                            return;
+                        }
+                    }
                 }else{ui.label("Connect a drive to check compatibility.");}
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Run offline safety tests").clicked() {
-                        self.reset();
+                        self.reset();self.attempted=true;
                         self.result=fw::self_test().unwrap_or_else(|e|format!("Safety check failed. {e}"));
                     }
                     ui.small("Uses simulated drives only.");
                 });
                 ui.separator();
-                ui.label(look::heading("LibreDrive for Ultra HD Blu-ray",15.).color(p.strong));
-                ui.small("Only documented LibreDrive revisions for native UHD drives are eligible. An update cannot add missing UHD hardware.");
-                let Some(d)=drive else {return};
+ui.label(look::heading("DriveCraft  ·  Native firmware checks",16.).color(p.strong));
+                ui.small("The Rust engine checks the package, hardware and recovery plan. No separate flasher is needed.");
+                ui.colored_label(p.warn,"Hardware qualification pending. This build supports verification and preview only.");
+                let current = drive.and_then(|d|report.current(d).map(|r|(d,r)));
+                let eligible = current.filter(|(d,r)| idle && !testing && !d.disc_present() && fw::change_needed(d,r).is_ok());
+                if ui.button("Choose firmware…").clicked(){
+                    if let Some(path)=rfd::FileDialog::new().add_filter("Reviewed OEM package",&["tar"]).pick_file(){
+                        self.reset();
+                        self.attempted=true;
+                        let selected=eligible.map(|(d,_)|d.clone());
+                        self.run("Checking the selected package…",move||{
+                            if let Some(d)=selected{
+                                fw::Plan::prepare(d,fw::Selection::File(path)).map(|v|Done::Planned(Box::new(v)))
+                            }else{
+                                let image=fw::check_file(&path)?;
+                                Ok(Done::Complete(format!("{} {} passed offline checks. No drive change authorized.",image.model,image.revision)))
+                            }
+                        });
+                    }
+                }
+                if !self.result.is_empty(){ui.label(&self.result);}
+                let Some(d)=drive else {
+                    ui.small("You can check a file without connecting a drive.");
+                    return;
+                };
                 let Some(info)=report.current(d) else {
-                    ui.label("No current LibreDrive report. Firmware changes are blocked.");
+                    ui.label("No verified LibreDrive report. Device changes are blocked.");
                     return;
                 };
                 if let Err(reason)=fw::change_needed(d,info){
                     ui.colored_label(if info.values[0]=="Enabled"{p.ok}else{p.warn},reason);
-                    ui.small("A working drive needs no firmware update. Check a UHD disc to confirm reading.");
                     return;
                 }
                 if d.disc_present() || !idle || testing {
-                    ui.label("Close the source, remove the disc and close the empty tray before checking.");
+                    ui.label("Offline checks only. Close the source and empty the tray before device checks.");
                     return;
                 }
                 let targets:Vec<_>=fw::catalog().filter(|i|fw::compatible(d,*i,info).is_ok()).collect();
@@ -243,84 +369,72 @@ impl Tools {
                     ui.label("No verified LibreDrive UHD change for this hardware. Keep the installed firmware.");
                     return;
                 }
-                let library=fw::library_folder();
-                let pack=self.library.clone().unwrap_or_else(||library.join("imported"));
-                ui.horizontal_wrapped(|ui|{
-                    if ui.button("Choose library folder…").clicked(){
-                        if let Some(path)=rfd::FileDialog::new().set_directory(&library).pick_folder(){
-                            self.reset();
-                            self.input=None;
-                            self.library=Some(path);
+                if self.plan.is_none() && !self.attempted && fw::PERSONAL && self.pending.is_none(){
+                    self.attempted=true;
+                    match fw::automatic_target(d,info){
+                        Ok(image)=>{
+                            let selected=d.clone();
+                            self.run("Checking the closest reviewed revision and preparing a read-only preview…",move||
+                                fw::Plan::prepare(selected,fw::Selection::Embedded(image)).map(|v|Done::Planned(Box::new(v))));
                             return;
                         }
+                        Err(reason)=>self.result=reason,
                     }
-                    if fw::bundled().any(|b|targets.iter().any(|i|i.hash==b.hash)) && ui.button("Extract offline packages").clicked(){
-                        self.reset();
-                        let dest=pack.clone();
-                        self.run("Checking offline packages…",move||fw::unpack(&dest,&AtomicBool::new(false)).map(Done::Complete));
+                }
+                if self.pending.is_some(){return}
+                if self.plan.is_none(){
+                    let library=fw::library_folder();
+                    let pack=self.library.clone().unwrap_or_else(||library.join("imported"));
+                    ui.label(look::heading("Reviewed LibreDrive UHD packages",15.).color(p.strong));
+                    for image in targets {
+                        let path=pack.join(image.name);
+                        let included=fw::bundled().any(|b|b.hash==image.hash);
+                        ui.horizontal_wrapped(|ui|{
+                            ui.label(format!("{}   ·   {}",image.model,image.revision));
+                            let available=included||path.is_file();
+                            if ui.add_enabled(available && self.pending.is_none(),egui::Button::new(if available {"Preview"}else{"Missing locally"})).clicked(){
+                                self.reset();
+                                self.attempted=true;
+                                let selected=d.clone();
+                                let selection=if included{fw::Selection::Embedded(image)}else{fw::Selection::File(path)};
+                                self.run("Checking firmware and preparing a read-only preview…",move||
+                                    fw::Plan::prepare(selected,selection).map(|v|Done::Planned(Box::new(v))));
+                            }
+                        });
                     }
-                    if ui.button("Download UHD library…").clicked(){
-                        if let Some(path)=rfd::FileDialog::new().set_title("Choose a folder for the LibreDrive UHD library").set_directory(&library).pick_folder(){
-                            self.reset();
-                            self.library=Some(path.clone());
-                            self.input=None;
-                            let flag=Arc::new(AtomicBool::new(false));self.stop=Some(flag.clone());
-                            let (tx,rx)=mpsc::channel();self.progress=Some(rx);
-                            self.run("Verifying LibreDrive UHD packages…",move||fw::sync(&path,&flag,|a,b|{let _=tx.send((a,b));}).map(Done::Complete))
+                    if self.pending.is_some(){return}
+                    ui.collapsing("Library options",|ui|{
+                        if ui.button("Choose library folder…").clicked(){
+                            if let Some(path)=rfd::FileDialog::new().set_directory(&library).pick_folder(){
+                                self.reset();self.library=Some(path);
+                            }
                         }
-                    }
-                });
-                ui.small("The full download transfers up to 1.5 GB. Only reviewed UHD packages are saved.");
-                ui.separator();
-                ui.colored_label(p.warn,"Firmware changes can permanently damage a drive. No package guarantees success.");
-                for image in &targets{
-                    let path=pack.join(image.name);
-                    let exists=path.is_file();
-                    let label=if exists {"Check package"} else {"Missing locally"};
-                    ui.horizontal_wrapped(|ui|{
-                        ui.label(format!("{}   ·   {}",image.model,image.revision));
-                        if ui.add_enabled(exists,egui::Button::new(label)).clicked(){
+                        if fw::bundled().next().is_some() && ui.button("Extract offline packages").clicked(){
                             self.reset();
-                            self.input=None;
-                            self.result=match fw::identify(&path){
-                                Ok(found) if &found==image=>{
-                                    self.input=Some(path);
-                                    "Verified package. Live hardware checks still required.".into()
-                                }
-                                _=>"Package verification failed. Change blocked.".into()
-                            };
+                            self.run("Checking offline packages…",move||fw::unpack(&pack,&AtomicBool::new(false)).map(Done::Complete));
+                        }
+                        ui.small("Downloading can transfer up to 1.5 GB. Only reviewed packages are saved.");
+                        if ui.button("Download UHD library…").clicked(){
+                            if let Some(path)=rfd::FileDialog::new().set_title("Choose a folder for the LibreDrive UHD library").set_directory(&library).pick_folder(){
+                                self.reset();self.library=Some(path.clone());
+                                let flag=Arc::new(AtomicBool::new(false));self.stop=Some(flag.clone());
+                                let (tx,rx)=mpsc::channel();self.progress=Some(rx);
+                                self.run("Verifying LibreDrive UHD packages…",move||fw::sync(&path,&flag,|a,b|{let _=tx.send((a,b));}).map(Done::Complete))
+                            }
                         }
                     });
                 }
-                ui.label(file_label(&self.input));
-                if !cfg!(all(windows,target_arch="x86_64")){
-                    if !self.result.is_empty(){ui.label(&self.result);}
-                    ui.small("Linux supports file identification and offline tests. Writing firmware requires the verified Windows helper.");
-                    return;
-                }
-                ui.horizontal_wrapped(|ui|{
-                    if ui.button("Choose tool ZIP…").clicked(){
-                        if let Some(path)=rfd::FileDialog::new().add_filter("Portable ZIP",&["zip"]).pick_file(){self.reset();self.archive=Some(path);}
-                    }
-                    ui.label(file_label(&self.archive));
-                    ui.hyperlink_to("Get verified version 0.18.4 ↗",fw::TOOL_URL);
-                });
-                let ready=drive.is_some_and(|d|!d.disc_present())&&idle&&!testing;
-                if !ready{ui.colored_label(p.warn,"Close any open source, remove the disc and close the empty tray before checking.");}
-                if ui.add_enabled(ready && self.archive.is_some() && self.input.is_some(),egui::Button::new("Run compatibility checks")).clicked(){
-                    self.reset();
-                    if let (Some(d),Some(z),Some(i))=(drive.cloned(),self.archive.clone(),self.input.clone()){
-                        self.run("Checking the exact drive, tool and firmware. Running a read-only preview…",move||fw::Plan::prepare(d,z,i).map(|v|Done::Planned(Box::new(v))))
-                    }
-                }
-                if !self.result.is_empty(){ui.label(&self.result);}
                 if let Some(plan)=&self.plan{
-                    ui.separator();ui.label("Review the tool’s plan");
+                    ui.separator();ui.label("DriveCraft preview");
                     ui.monospace(&plan.preview);
+                    if !plan.qualified(){
+                        ui.colored_label(p.warn,"Preview complete. Writes are locked for this hardware.");
+                        return;
+                    }
                     ui.checkbox(&mut self.consent,"I accept the risk of permanent drive damage. Power is stable and the tray is empty and closed.");
                     ui.label(format!("Type {} to confirm this update.",plan.phrase()));
                     ui.text_edit_singleline(&mut self.phrase);
-                    let enabled=ready&&self.consent&&self.phrase==plan.phrase();
+                    let enabled=self.consent&&self.phrase==plan.phrase();
                     if ui.add_enabled(enabled,egui::Button::new("Back up and flash firmware")).clicked(){
                         let plan=self.plan.take().unwrap();let phrase=std::mem::take(&mut self.phrase);let consent=self.consent;
                         self.writing=true;

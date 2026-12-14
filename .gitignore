@@ -10,6 +10,25 @@
 !/AGENTS.md
 !/THIRD-PARTY.txt
 
+!/crates/
+/crates/*
+!/crates/drivecraft/
+/crates/drivecraft/*
+!/crates/drivecraft/Cargo.toml
+!/crates/drivecraft/src/
+/crates/drivecraft/src/*
+!/crates/drivecraft/src/*.rs
+!/crates/drivecraft/src/pioneer.sha256
+!/crates/drivecraft/src/platform/
+/crates/drivecraft/src/platform/*
+!/crates/drivecraft/src/platform/*.rs
+!/crates/drivecraft/src/simulation/
+/crates/drivecraft/src/simulation/*
+!/crates/drivecraft/src/simulation/*.rs
+!/crates/drivecraft/tests/
+/crates/drivecraft/tests/*
+!/crates/drivecraft/tests/*.rs
+
 !/src/
 /src/*
 !/src/*.rs
@@ -41,6 +60,7 @@
 !/docs/DOWNLOADS.md
 !/docs/LINUX.md
 !/docs/MAINTENANCE.md
+!/docs/DRIVECRAFT.md
 !/docs/screenshots/
 /docs/screenshots/*
 !/docs/screenshots/titles.png

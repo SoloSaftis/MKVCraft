@@ -1,10 +1,10 @@
 //! Pinned offline catalogue, read-only drive diagnostics, and isolated update sessions.
-//! Never authorize an image by its file name. Only the pinned tool may issue writes.
+//! Never authorize an image by its file name. DriveCraft rechecks the device before any transfer.
 use crate::source::{self, Drive};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{Cursor, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -15,8 +15,7 @@ use std::{
 };
 
 const FIND: &str = "https://freemkv.org/firmware/find/";
-pub const TOOL_URL:&str="https://github.com/freemkv/freemkv-firmware/releases/download/v0.18.4/freemkv-flash-x86_64-windows.zip";
-const TOOL_SHA: &str = "941ce2613212566a8cedfa3bacd2c28dc63bcd8bbaaf53818ac41a30ad79f798";
+pub const PERSONAL: bool = false;
 const SDF_SHA: &str = "2d00c35334f203164562bdb1c1f9d1776431ca2b64a0c5c73f1610e3b91ccf63";
 const MAX: u64 = 16 << 20;
 pub static DEVICE: Mutex<()> = Mutex::new(());
@@ -211,8 +210,10 @@ pub fn matches_drive(i: Image, d: &Drive) -> bool {
     maker.eq_ignore_ascii_case(i.maker) && model.eq_ignore_ascii_case(i.model)
 }
 pub fn identify(path: &Path) -> Result<Image> {
-    let bytes = bounded(path, MAX)?;
-    let hash = digest(&bytes);
+    identify_bytes(&bounded(path, MAX)?)
+}
+fn identify_bytes(bytes: &[u8]) -> Result<Image> {
+    let hash = digest(bytes);
     let mut candidates = catalog().filter(|i| {
         (i.hash == hash && bytes.len() as u64 == i.size)
             || (i.raw == hash && bytes.len() == 2097152)
@@ -469,6 +470,132 @@ pub fn compatible(d: &Drive, i: Image, report: &Libre) -> Result<()> {
     Ok(())
 }
 
+pub fn can_capture(d: &Drive) -> bool {
+    !d.disc_present()
+        && !d.info.serial.trim().is_empty()
+        && !d.info.firmware.trim().is_empty()
+        && d.info.reads_known
+        && d.info.reads_bluray
+        && !d.info.bus.is_empty()
+        && d.info.bus != "virtual drive"
+        && catalog().any(|i| matches_drive(i, d))
+}
+
+fn same_drive(d: &Drive) -> Result<()> {
+    let current = source::optical_drives();
+    let mut matching = current.iter().filter(|x| x.info.serial == d.info.serial);
+    if !can_capture(d) || matching.next() != Some(d) || matching.next().is_some() {
+        return Err(
+            "Cannot verify the selected drive and empty tray. Refresh and check the drive.".into(),
+        );
+    }
+    Ok(())
+}
+
+/// This route has no mode argument. It only opens a read port and captures
+/// the installed firmware. Even a verified capture cannot authorize an update.
+pub fn capture_current(d: &Drive, parent: &Path) -> Result<String> {
+    let _guard = DEVICE.lock().map_err(|_| "Drive busy.")?;
+    let (_lock, root) = session_lock()?;
+    same_drive(d)?;
+    let metadata = fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
+    if !parent.is_absolute() || !metadata.is_dir() || crate::vfs::is_link(&metadata) {
+        return Err("Select a local backup folder.".into());
+    }
+    if crate::rip::free_space(parent).is_none_or(|n| n < 64 << 20) {
+        return Err("Need at least 64 MiB for a backup.".into());
+    }
+    let snapshot = tempfile::Builder::new()
+        .prefix("reference-")
+        .tempdir_in(root)
+        .map_err(|e| e.to_string())?;
+    for i in catalog().filter(|i| matches_drive(*i, d) && i.revision == d.info.firmware) {
+        if let Some(matched) = bundled().find(|b| b.hash == i.hash) {
+            if digest(matched.data) != i.hash {
+                return Err("Invalid embedded reference.".into());
+            }
+            create(&snapshot.path().join(i.name), matched.data)?;
+        }
+    }
+    let folder = tempfile::Builder::new()
+        .prefix("MKVCraft-backup-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let path = folder.path().join("original.tar");
+    let backend = drivecraft::Backend::new().with_firmware_directory(snapshot.path());
+    let response = backend
+        .run(&drivecraft::Operation::Capture {
+            kind: drivecraft::Capture::Backup,
+            device: Some(d.letter.clone()),
+            out: Some(path.clone()),
+        })
+        .map_err(|e| e.to_string())?;
+    let output = checked_output(response)?;
+    let bytes = bounded(&path, MAX)?;
+    let hash = digest(&bytes);
+    if !output
+        .lines()
+        .any(|s| s.strip_prefix("sha256: ") == Some(&hash))
+    {
+        return Err("Captured file failed digest verification.".into());
+    }
+    let details = drivecraft::Firmware::from_bytes(bytes)
+        .and_then(|fw| fw.validate())
+        .map_err(|e| e.to_string())?;
+    if details.family != "Pioneer" || details.revision != d.info.firmware {
+        return Err("Captured firmware does not match the installed revision.".into());
+    }
+    same_drive(d)?;
+    let exact =
+        catalog().any(|i| i.hash == hash && matches_drive(i, d) && i.revision == d.info.firmware);
+    let provenance = if exact {
+        "Exact reviewed archive, both images matched."
+    } else {
+        "Reconstructed backup. Original signing data may be unavailable."
+    };
+    create(
+        &folder.path().join("SHA256SUMS"),
+        format!("{hash}  original.tar\n").as_bytes(),
+    )?;
+    create(&folder.path().join("README.txt"),format!("DriveCraft read-only backup\nRevision {}\n{provenance}\nThis file does not establish that restoration is possible.\n",details.revision).as_bytes())?;
+    let dir = folder.keep();
+    Ok(format!(
+        "Backup verified. {provenance} Saved in {}",
+        dir.display()
+    ))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "only with explicit authorization and an empty physical drive"]
+fn authorized_read_only_backup() {
+    let get = |k: &str| std::env::var(k).expect("missing explicit backup parameters");
+    let selected = get("MKVCRAFT_BACKUP_DEVICE");
+    let model = get("MKVCRAFT_BACKUP_MODEL");
+    let revision = get("MKVCRAFT_BACKUP_REVISION");
+    let parent = PathBuf::from(get("MKVCRAFT_BACKUP_DEST"));
+    let d = source::optical_drives()
+        .into_iter()
+        .find(|d| {
+            d.letter == selected
+                && d.info.firmware == revision
+                && catalog().any(|i| i.model == model && matches_drive(i, d))
+        })
+        .expect("expected optical drive unavailable");
+    assert!(can_capture(&d));
+    let status = libre(&d).unwrap();
+    assert_eq!(status.values[0], "Enabled");
+    let answer = capture_current(&d, &parent).unwrap();
+    same_drive(&d).unwrap();
+    let after = libre(&d).unwrap();
+    assert_eq!(after.values[0], status.values[0]);
+    assert_eq!(after.values[3], status.values[3]);
+    println!(
+        "{} {}. LibreDrive enabled before and after. {answer}",
+        model, revision
+    );
+}
+
 fn validate_drive(expected: &Drive, image: Image) -> Result<()> {
     let drives = source::optical_drives();
     let current = drives
@@ -488,26 +615,6 @@ fn validate_drive(expected: &Drive, image: Image) -> Result<()> {
         return Err("Remove the disc and close the empty tray.".into());
     }
     compatible(current, image, &libre(current)?)
-}
-
-fn helper(archive: &Path) -> Result<Vec<u8>> {
-    let data = bounded(archive, 128 << 20)?;
-    if digest(&data) != TOOL_SHA {
-        return Err(
-            "The portable ZIP does not match the published Windows x64 v0.18.4 checksum.".into(),
-        );
-    }
-    let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    zip.by_name("freemkv-flash.exe")
-        .map_err(|_| "Missing command-line tool.")?
-        .take(64 << 20)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() >= 64 << 20 || !bytes.starts_with(b"MZ") {
-        return Err("Invalid command-line tool.".into());
-    }
-    Ok(bytes)
 }
 
 fn pin(path: &Path, hash: &str, max: u64) -> Result<File> {
@@ -575,156 +682,282 @@ fn require_power() -> Result<()> {
     Err("Flashing requires Windows x64.".into())
 }
 
+/// A firmware source is always bound to a particular reviewed catalogue entry.
+pub enum Selection {
+    File(PathBuf),
+    Embedded(Image),
+}
+
+impl Selection {
+    fn read(self) -> Result<(Image, Vec<u8>)> {
+        let data = match self {
+            Self::File(path) => bounded(&path, MAX)?,
+            Self::Embedded(image) => bundled()
+                .find(|b| b.hash == image.hash && b.name == image.name)
+                .ok_or("The embedded package is unavailable.")?
+                .data
+                .to_vec(),
+        };
+        let image = inspect(&data)?;
+        Ok((image, data))
+    }
+}
+
+fn inspect(data: &[u8]) -> Result<Image> {
+    let image = identify_bytes(data)?;
+    let catalog = drivecraft::Catalog::from_bytes(include_bytes!("../firmware/catalog.tsv"))
+        .map_err(|e| format!("DriveCraft catalogue check failed. {e}"))?;
+    let fw = drivecraft::Firmware::from_bytes(data.to_vec()).map_err(|e| e.to_string())?;
+    let id = fw
+        .identify(&catalog)
+        .ok_or("DriveCraft cannot establish this package's identity.")?;
+    if id.family != image.family
+        || id.maker != image.maker
+        || id.model != image.model
+        || id.revision != image.revision
+        || id.platform != image.platform
+        || fw.report().sha256 != image.hash
+        || fw.report().size as u64 != image.size
+    {
+        return Err("DriveCraft and the reviewed catalogue disagree. Update blocked.".into());
+    }
+    let checked = fw
+        .validate_for_transfer()
+        .map_err(|e| format!("DriveCraft blocked this package. {e}"))?;
+    if checked.transfer != drivecraft::TransferStatus::RequiresDriveCheck
+        || !checked.family.eq_ignore_ascii_case(image.family)
+        || checked.revision != image.revision
+    {
+        return Err("Decoded package does not match the reviewed release.".into());
+    }
+    Ok(image)
+}
+
+pub fn check_file(path: &Path) -> Result<Image> {
+    inspect(&bounded(path, MAX)?)
+}
+
+/// Personal chooses the smallest reviewed forward revision. Never break a tie by filename.
+pub fn automatic_target(drive: &Drive, report: &Libre) -> Result<Image> {
+    change_needed(drive, report)?;
+    let mut matches: Vec<_> = catalog()
+        .filter(|i| compatible(drive, *i, report).is_ok())
+        .collect();
+    matches.sort_by_key(|i| i.revision);
+    match matches.as_slice() {
+        [] => Err("No reviewed change for this drive. Keep the installed firmware.".into()),
+        [a, b, ..] if a.revision == b.revision => {
+            Err("Ambiguous package identity. No automatic selection.".into())
+        }
+        [first, ..] => Ok(*first),
+    }
+}
+
+// Only actual qualification records may enter this list. Simulated hardware cannot qualify a drive.
+// Bind approval to the OS, bus, exact current revision and entire target package, including destination.
+const QUALIFIED: &[(&str, &str, &str, &str)] = &[];
+
+fn qualified(d: &Drive, image: Image) -> bool {
+    QUALIFIED.contains(&(
+        std::env::consts::OS,
+        &d.info.bus,
+        &d.info.firmware,
+        image.hash,
+    ))
+}
+
 pub struct Plan {
     drive: Drive,
     start: Instant,
-    dir: PathBuf,
-    tool: PathBuf,
-    input: PathBuf,
-    tool_hash: String,
-    target_hash: String,
+    staging: tempfile::TempDir,
     image: Image,
     pub preview: String,
 }
+
+fn run_native(op: drivecraft::Operation) -> Result<String> {
+    let outcome = drivecraft::Backend::new()
+        .run(&op)
+        .map_err(|e| e.to_string())?;
+    checked_output(outcome)
+}
+
+fn checked_output(outcome: drivecraft::Outcome) -> Result<String> {
+    if outcome.truncated {
+        return Err("Incomplete DriveCraft report. Operation stopped.".into());
+    }
+    if !outcome.success() {
+        let reason = String::from_utf8_lossy(&outcome.stderr);
+        let message: String = reason
+            .lines()
+            .last()
+            .unwrap_or("No diagnostic provided.")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect();
+        return Err(format!("DriveCraft refused the request. {message}"));
+    }
+    let text = String::from_utf8(outcome.stdout).map_err(|_| "Unreadable DriveCraft report.")?;
+    if text.trim().is_empty() {
+        return Err("No DriveCraft report. Operation stopped.".into());
+    }
+    Ok(text)
+}
+
+fn update_operation(drive: &Drive, dir: &Path, mode: drivecraft::Mode) -> drivecraft::Operation {
+    drivecraft::Operation::Update {
+        kind: drivecraft::Update::Flash {
+            backup: Some(dir.join("preflash.tar")),
+            no_backup: false,
+            force_empty_tray: false,
+        },
+        device: Some(drive.letter.clone()),
+        input: dir.join("target.tar"),
+        current: drivecraft::Current::Automatic,
+        mode,
+    }
+}
+
 impl Plan {
-    pub fn valid(&self, d: Option<&Drive>) -> bool {
-        d == Some(&self.drive) && self.start.elapsed() < Duration::from_secs(300)
+    pub fn valid(&self, drive: Option<&Drive>) -> bool {
+        drive == Some(&self.drive) && self.start.elapsed() < Duration::from_secs(300)
+    }
+    pub fn qualified(&self) -> bool {
+        qualified(&self.drive, self.image)
     }
     pub fn phrase(&self) -> String {
         format!("FLASH {} {}", self.image.model, self.image.revision)
     }
-    fn preview(&self) -> Result<String> {
-        let mut cmd = command(&self.tool);
-        cmd.args(["flash", &self.drive.letter, "-i"])
-            .arg(&self.input);
-        let preview = read_command(cmd, 900)?;
-        if preview.trim().is_empty() {
-            return Err("No readable preview. Update blocked.".into());
-        }
-        Ok(preview)
-    }
-    pub fn prepare(d: Drive, archive: PathBuf, path: PathBuf) -> Result<Self> {
+    pub fn prepare(drive: Drive, selection: Selection) -> Result<Self> {
         let _guard = DEVICE.lock().map_err(|_| "Drive busy.")?;
-        if !cfg!(all(windows, target_arch = "x86_64")) {
-            return Err("The verified helper requires Windows x64.".into());
-        }
         self_test()?;
+        let (image, data) = selection.read()?;
+        validate_drive(&drive, image)?;
         let (_lock, root) = session_lock()?;
-        let image = identify(&path)?;
-        validate_drive(&d, image)?;
-        let tool_bytes = helper(&archive)?;
-        let data = bounded(&path, MAX)?;
-        let target_hash = digest(&data);
-        let ext = if target_hash == image.hash {
-            "tar"
-        } else if target_hash == image.raw {
-            "bin"
-        } else {
-            return Err("The target file changed.".into());
-        };
-
         if crate::rip::free_space(&root).is_none_or(|free| free < 256 << 20) {
-            return Err("Need 256 MiB free for the tool and backup.".into());
+            return Err("Need 256 MiB free for the update and backups.".into());
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        let dir = root.join(format!("update-{stamp}"));
-        fs::create_dir(&dir).map_err(|e| e.to_string())?;
-        let tool = dir.join("freemkv-flash.exe");
-        let input = dir.join(format!("target.{ext}"));
-        create(&tool, &tool_bytes)?;
+        let staging = tempfile::Builder::new()
+            .prefix("update-")
+            .tempdir_in(&root)
+            .map_err(|e| e.to_string())?;
+        let input = staging.path().join("target.tar");
         create(&input, &data)?;
-        let tool_hash = digest(&tool_bytes);
-        let _tool = pin(&tool, &tool_hash, 64 << 20)?;
-        let _input = pin(&input, &target_hash, MAX)?;
-        let mut check = command(&tool);
-        check.arg("check").arg(&input);
-        read_command(check, 60)?;
-        let mut plan = Self {
-            drive: d,
+        let _pin = pin(&input, image.hash, MAX)?;
+        let preview = run_native(update_operation(
+            &drive,
+            staging.path(),
+            drivecraft::Mode::Preview,
+        ))?;
+        if !preview
+            .lines()
+            .any(|s| s.strip_prefix("sha256: ") == Some(image.hash))
+        {
+            return Err("Preview did not confirm the selected package.".into());
+        }
+        Ok(Self {
+            drive,
             start: Instant::now(),
-            dir,
-            tool,
-            input,
-            tool_hash,
-            target_hash,
+            staging,
             image,
-            preview: String::new(),
-        };
-        plan.preview = plan.preview()?;
-        plan.start = Instant::now();
-        Ok(plan)
+            preview,
+        })
     }
+
     pub fn execute(self, phrase: &str, confirmed: bool) -> Result<String> {
         let _guard = DEVICE.lock().map_err(|_| "Drive busy.")?;
         if !confirmed || phrase != self.phrase() || !self.valid(Some(&self.drive)) {
             return Err("Confirmation missing or expired.".into());
         }
+        if !self.qualified() {
+            return Err("Native writes are locked for this unqualified hardware.".into());
+        }
         require_power()?;
         let (_lock, root) = session_lock()?;
-        if self.dir.parent() != Some(root.as_path())
-            || fs::symlink_metadata(&self.dir)
-                .map_or(true, |m| crate::vfs::is_link(&m) || !m.is_dir())
+        let dir = self.staging.path();
+        if dir.parent() != Some(root.as_path())
+            || fs::symlink_metadata(dir).map_or(true, |m| crate::vfs::is_link(&m) || !m.is_dir())
         {
             return Err("The update folder has changed.".into());
         }
-        let _tool = pin(&self.tool, &self.tool_hash, 64 << 20)?;
-        let _input = pin(&self.input, &self.target_hash, MAX)?;
+        let input = dir.join("target.tar");
+        let _target = pin(&input, self.image.hash, MAX)?;
+        if check_file(&input)? != self.image {
+            return Err("Selected firmware changed.".into());
+        }
         validate_drive(&self.drive, self.image)?;
-        let ext = if self.image.family == "pioneer" {
-            "tar"
-        } else {
-            "bin"
-        };
-        let backup = self.dir.join(format!("original.{ext}"));
-        let mut capture = command(&self.tool);
-        capture
-            .args(["backup", &self.drive.letter, "-o"])
-            .arg(&backup);
-        read_command(capture, 1200)?;
-        let backup_hash = digest(&bounded(&backup, MAX)?);
+        if crate::rip::free_space(&root).is_none_or(|free| free < 256 << 20) {
+            return Err("Insufficient space for a verified backup.".into());
+        }
+        // From this point onward even a failed operation must preserve all recovery evidence.
+        let dir = self.staging.keep();
+        let backup = dir.join("original.tar");
+        let capture = run_native(drivecraft::Operation::Capture {
+            kind: drivecraft::Capture::Backup,
+            device: Some(self.drive.letter.clone()),
+            out: Some(backup.clone()),
+        })?;
+        let bytes = bounded(&backup, MAX)?;
+        let backup_hash = digest(&bytes);
         let _backup = pin(&backup, &backup_hash, MAX)?;
-        let mut check = command(&self.tool);
-        check.arg("check").arg(&backup);
-        read_command(check, 60)?;
-        create(&self.dir.join("original.sha256"), backup_hash.as_bytes())?;
-        self.preview()?;
+        if !capture
+            .lines()
+            .any(|s| s.strip_prefix("sha256: ") == Some(backup_hash.as_str()))
+        {
+            return Err("Backup digest mismatch. No update performed.".into());
+        }
+        drivecraft::Firmware::from_bytes(bytes)
+            .and_then(|f| f.validate_for_transfer())
+            .map_err(|e| format!("Cannot validate the backup. {e}"))?;
+        create(&dir.join("original.sha256"), backup_hash.as_bytes())?;
+        let preview = run_native(update_operation(
+            &self.drive,
+            &dir,
+            drivecraft::Mode::Preview,
+        ))?;
+        if preview != self.preview {
+            return Err("The device plan changed. Review again.".into());
+        }
         validate_drive(&self.drive, self.image)?;
-        if !self.valid(Some(&self.drive)) {
+        if self.start.elapsed() >= Duration::from_secs(300) {
             return Err("Confirmation expired during backup. Review the drive again.".into());
         }
         require_power()?;
-        // The pinned CLI additionally requires its own backup and tray check.
-        // Closed stdin cannot approve a failed backup. Never time out a write.
-        let mut cmd = command(&self.tool);
-        cmd.args(["flash", &self.drive.letter, "-i"])
-            .arg(&self.input)
-            .arg("--backup")
-            .arg(self.dir.join(format!("preflash.{ext}")))
-            .args(["--execute", "--i-understand-risk"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let status = cmd.status().map_err(|e| e.to_string())?;
-        if !status.success() {
+        // No timer, cancellation, retry, recovery mode or override during a transfer.
+        run_native(update_operation(
+            &self.drive,
+            &dir,
+            drivecraft::Mode::ExecuteRiskAcknowledged,
+        ))
+        .map_err(|e| {
+            format!(
+                "{e} Keep power connected. Do not retry. Backups in {}",
+                dir.display()
+            )
+        })?;
+        let drives = source::optical_drives();
+        let mut same = drives
+            .iter()
+            .filter(|d| d.info.serial == self.drive.info.serial);
+        let current = same
+            .next()
+            .filter(|d| matches_drive(self.image, d) && d.info.firmware == self.image.revision);
+        let Some(current) = current.filter(|_| same.next().is_none()) else {
             return Err(format!(
-                "Update did not finish successfully. Keep power connected. Backup folder at {}",
-                self.dir.display()
+                "Installed revision unconfirmed. Do not retry. Backups in {}",
+                dir.display()
+            ));
+        };
+        if !libre(current).is_ok_and(|l| l.values[0].eq_ignore_ascii_case("enabled")) {
+            return Err(format!(
+                "Revision confirmed but LibreDrive is unconfirmed. Do not retry. Backups in {}",
+                dir.display()
             ));
         }
-        let verified = source::optical_drives().into_iter().any(|d| {
-            d.info.serial == self.drive.info.serial
-                && matches_drive(self.image, &d)
-                && d.info.firmware == self.image.revision
-        });
-        if !verified {
-            return Err("Tool finished but the installed revision is unconfirmed. Do not retry automatically.".into());
-        }
         Ok(format!(
-            "Drive reports {}. Backup stored in {}",
+            "Drive reports {} and LibreDrive enabled. Backups in {}",
             self.image.revision,
-            self.dir.display()
+            dir.display()
         ))
     }
 }
@@ -958,10 +1191,10 @@ mod tests {
         assert_eq!(names.len(), 831);
     }
     #[test]
-    fn rejects_unrecognized_tool_and_image() {
+    fn rejects_unrecognized_image() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("firmware/catalog.tsv");
         assert!(identify(&path).is_err());
-        assert!(helper(&path).is_err());
+        assert!(check_file(&path).is_err());
     }
     #[test]
     fn no_write_without_fresh_consent() {
@@ -970,11 +1203,7 @@ mod tests {
             drive: d.clone(),
             image: i,
             start,
-            dir: PathBuf::new(),
-            tool: PathBuf::new(),
-            input: PathBuf::new(),
-            tool_hash: String::new(),
-            target_hash: String::new(),
+            staging: tempfile::tempdir().unwrap(),
             preview: String::new(),
         };
         let phrase = plan(Instant::now()).phrase();
@@ -986,5 +1215,97 @@ mod tests {
             let result = plan(Instant::now() - Duration::from_secs(age)).execute(entered, confirm);
             assert_eq!(result.unwrap_err(), "Confirmation missing or expired.");
         }
+    }
+    #[test]
+    fn automatic_review_is_conservative() {
+        let (d, i, mut info) = example();
+        assert_eq!(automatic_target(&d, &info).unwrap(), i);
+        assert!(!qualified(&d, i));
+        info.values[0] = "Enabled".into();
+        assert!(automatic_target(&d, &info).is_err());
+        info.values[0] = "Possible".into();
+        assert!(automatic_target(&d, &info).is_err());
+        assert!(inspect(b"not an approved archive").is_err());
+    }
+
+    #[test]
+    fn native_preview_has_no_overrides_and_fails_closed() {
+        let (d, i, _) = example();
+        let stage = tempfile::tempdir().unwrap();
+        match update_operation(&d, stage.path(), drivecraft::Mode::Preview) {
+            drivecraft::Operation::Update {
+                kind:
+                    drivecraft::Update::Flash {
+                        backup: Some(ref p),
+                        no_backup: false,
+                        force_empty_tray: false,
+                    },
+                device: Some(ref letter),
+                current: drivecraft::Current::Automatic,
+                mode: drivecraft::Mode::Preview,
+                ..
+            } => {
+                assert_eq!(p, &stage.path().join("preflash.tar"));
+                assert_eq!(letter, &d.letter);
+            }
+            _ => panic!("unexpected operation"),
+        }
+        for (code, truncated, text) in
+            [(1, false, "failed"), (0, true, "partial"), (0, false, "  ")]
+        {
+            assert!(checked_output(drivecraft::Outcome {
+                code,
+                stdout: text.as_bytes().to_vec(),
+                stderr: vec![],
+                truncated
+            })
+            .is_err());
+        }
+        let plan = Plan {
+            drive: d,
+            image: i,
+            start: Instant::now(),
+            staging: stage,
+            preview: String::new(),
+        };
+        let phrase = plan.phrase();
+        assert!(plan
+            .execute(&phrase, true)
+            .unwrap_err()
+            .contains("unqualified"));
+    }
+
+    #[test]
+    #[ignore = "requires a private archive directory"]
+    fn reviewed_transfer_inventory() {
+        let root = PathBuf::from(std::env::var_os("DRIVECRAFT_INVENTORY").unwrap());
+        let mut accepted = 0;
+        let mut blocked = 0;
+        for image in catalog() {
+            let path = root.join("Pioneer").join(image.model).join(image.name);
+            let data = bounded(&path, MAX).unwrap();
+            let fw = drivecraft::Firmware::from_bytes(data.clone()).unwrap();
+            match fw.validate_for_transfer() {
+                Ok(_) => {
+                    assert_eq!(
+                        inspect(&data)
+                            .unwrap_or_else(|e| panic!("{} {}: {e}", image.model, image.revision)),
+                        image
+                    );
+                    if PERSONAL {
+                        assert_eq!(Selection::Embedded(image).read().unwrap().0, image);
+                    }
+                    accepted += 1;
+                }
+                Err(_) => {
+                    assert!(inspect(&data).is_err());
+                    blocked += 1;
+                }
+            }
+        }
+        assert_eq!(accepted + blocked, 58);
+        println!(
+            "DriveCraft offline screening: {accepted} preflight candidates, {blocked} blocked."
+        );
     }
 }

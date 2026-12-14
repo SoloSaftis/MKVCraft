@@ -1,0 +1,21 @@
+[package]
+name = "drivecraft"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Optical drive firmware inspection and guarded device operations for MKVCraft"
+
+[dependencies]
+pioneer-optical = { version = "=3.0.5", features = ["drive", "envelope"] }
+mediatek-optical = { version = "=3.0.3", features = ["drive", "envelope", "oem"] }
+sha2 = "0.10"
+tar = { version = "0.4.46", default-features = false }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3.27"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Storage_IscsiDisc"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

@@ -326,6 +326,37 @@ fn main() {
     // `--screenshot <file.png>` draws the window, saves its picture and exits;
     // `--open <path>` (or a bare path) opens a source straight away; `--theme dark|light|auto`
     // picks the look for this run.
+    if args.first().is_some_and(|s| s == "--drivecraft-window") {
+        if args.len() != 2
+            || !(args[1] == "offline"
+                || (args[1].len() == 64 && args[1].bytes().all(|b| b.is_ascii_hexdigit())))
+        {
+            std::process::exit(2)
+        }
+        let token = args[1].clone();
+        let viewport = eframe::egui::ViewportBuilder::default()
+            .with_title("MKVCraft · DriveCraft")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../packaging/mkvcraft.png"))
+                    .expect("embedded icon"),
+            )
+            .with_inner_size([764., 730.])
+            .with_min_inner_size([460., 400.]);
+        let opts = eframe::NativeOptions {
+            viewport,
+            wgpu_options: steady_graphics(),
+            ..Default::default()
+        };
+        if let Err(e) = eframe::run_native(
+            "MKVCraft DriveCraft",
+            opts,
+            Box::new(move |cc| Ok(Box::new(drive_tools::Window::new(cc, token)))),
+        ) {
+            eprintln!("Cannot open DriveCraft: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     let mut screenshot = None;
     let mut open = None;
     let mut view = None;

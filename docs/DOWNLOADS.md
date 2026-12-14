@@ -51,7 +51,7 @@ An unprotected video file requires no drive update, AI account, key database or 
 | Use hosted chat | Your own provider with a compatible chat API | No plugin is needed. Use its HTTPS base address, model ID and your own key. Keep secrets out of URLs. Review [costs and privacy](../README.md#ai-chat). |
 | Connect an external AI client | A trusted [MCP client](https://modelcontextprotocol.io/docs/learn/architecture) supporting local stdio | The server ships inside MKVCraft. Use **Help → Connect an AI client** and the [permission guide](../README.md#connect-an-ai-client). Remove the client entry to disconnect. |
 | Check a firmware library | [Publisher archive documentation](https://github.com/freemkv/marketing/blob/main/scripts/firmware-release.md) | Only if needed, the app can retrieve about 1.5 GB. The offline MCP importer accepts the original .tar.gz. Only reviewed packages matching the pinned sizes and checksums are retained. |
-| Optional Windows compatibility check | [freemkv Firmware Utility v0.18.4](https://github.com/freemkv/freemkv-firmware/releases/tag/v0.18.4) | Only if the desktop asks for it, select the original Windows x64 ZIP. Let MKVCraft verify it. Linux has no firmware write workflow. |
+| Native firmware checks | [DriveCraft in 0.4.0](DRIVECRAFT.md) | Built into the application. No separate flasher download. Production writes are locked. |
 
 ## Stop conditions and recovery
 

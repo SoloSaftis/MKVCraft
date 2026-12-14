@@ -15,8 +15,8 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 LOCAL = PROJECT.parent / "MKVCraft-internal" / "Local"
 EDITIONS = {
-    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.3.0"),
-    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.3.1"),
+    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.0"),
+    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.0"),
 }
 MIB = 1024 * 1024
 
@@ -54,8 +54,10 @@ def check_library():
     print(f"Checked {len(seen)} files against the local index.")
 
 
-def unpack(edition, stage, prefix):
+def unpack(edition, stage, prefix, legacy=False):
     folder, name, version = EDITIONS[edition]
+    if legacy:
+        version = "0.3.0" if edition == "public" else "0.3.1"
     filename = f"{name}_{version}-1_amd64.deb"
     package = folder / filename
     manifest = folder / "SHA256SUMS"
@@ -147,6 +149,7 @@ def install(stage, prefix, files):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edition", choices=["both", *EDITIONS], default="both")
+    parser.add_argument("--legacy", action="store_true", help="use the earlier 0.3.0 public / 0.3.1 Personal packages")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check without installing (default)")
     mode.add_argument("--install", action="store_true", help="install under ~/.local")
@@ -170,7 +173,7 @@ def main():
         stage = Path(folder)
         files = []
         for edition in editions:
-            files.extend(unpack(edition, stage, prefix))
+            files.extend(unpack(edition, stage, prefix, args.legacy))
         for edition in editions:
             smoke_test(edition, stage)
         if args.install:
