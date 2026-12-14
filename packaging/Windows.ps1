@@ -2,21 +2,28 @@
 # Build two ordinary MSI packages from a locked, remapped release build.
 # No custom actions, driver installation, network calls or changes to user settings.
 [CmdletBinding()]
-param([switch]$SkipBuild)
+param([switch]$SkipBuild, [switch]$OfflinePack)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $root
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+if ($SkipBuild -and $OfflinePack) { throw 'Offline packages require a fresh build.' }
 if (!$SkipBuild) {
+    $env:MKVCRAFT_BUNDLE_FIRMWARE = if ($OfflinePack) { '1' } else { '0' }
     $env:CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$env:USERPROFILE=/user"+[char]31+"--remap-path-prefix=$PWD=/src"
-    cargo build --release --locked
+    cargo build --release --locked --features mmbd
     if ($LASTEXITCODE) { throw 'Release build failed' }
 }
 $exe = Get-Item -LiteralPath target\release\MKVCraft.exe
+$expected = if ($OfflinePack) { 'MKVCraft Offline' } else { 'MKVCraft' }
+if ($exe.VersionInfo.ProductName -ne $expected -or $exe.VersionInfo.ProductVersion -ne $version) {
+    throw 'Unexpected edition or version. Rebuild before packaging.'
+}
 $check = Start-Process -FilePath $exe.FullName -ArgumentList '--firmware-self-test' -WindowStyle Hidden -Wait -PassThru
 if ($check.ExitCode -ne 0) { throw 'Offline firmware diagnostics failed.' }
-$out = (New-Item -ItemType Directory -Force -Path installers).FullName
+$destination = if ($OfflinePack) { 'installers\Offline' } else { 'installers' }
+$out = (New-Item -ItemType Directory -Force -Path $destination).FullName
 $work = (New-Item -ItemType Directory -Path ("target\msi-"+[guid]::NewGuid())).FullName
 $installer = New-Object -ComObject WindowsInstaller.Installer
 function Invoke-MsiMethod($Object,[string]$Name,[object[]]$Arguments=@()) {
@@ -60,6 +67,16 @@ function Test-MsiPayload([string]$Path) {
     if ($LASTEXITCODE -or (Get-FileHash "$folder\AppExe").Hash -ne (Get-FileHash $exe.FullName).Hash) {
         throw 'The embedded executable did not pass verification.'
     }
+    $view = Invoke-MsiMethod $db OpenView @('SELECT `Data` FROM `Icon` WHERE `Name`=''MKVCraft.ico''')
+    Invoke-MsiMethod $view Execute
+    $icon = Invoke-MsiMethod $view Fetch
+    $length = Get-MsiValue $icon DataSize @(1)
+    $bytes = $icon.GetType().InvokeMember('ReadStream','InvokeMethod',$null,$icon,@(1,$length,1))
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::Latin1.GetBytes($bytes)))
+    if ($hash -ne (Get-FileHash "$root\packaging\mkvcraft.ico").Hash) { throw 'Installer icon mismatch.' }
+    $view = Invoke-MsiMethod $db OpenView @('SELECT `Value` FROM `Property` WHERE `Property`=''ARPPRODUCTICON''')
+    Invoke-MsiMethod $view Execute
+    if ((Get-MsiValue (Invoke-MsiMethod $view Fetch) StringData @(1)) -ne 'MKVCraft.ico') { throw 'Missing product icon.' }
     $view = Invoke-MsiMethod $db OpenView @('SELECT FileName FROM File')
     Invoke-MsiMethod $view Execute
     $entry = Invoke-MsiMethod $view Fetch
@@ -90,6 +107,12 @@ function New-WindowsPackage([bool]$Machine) {
     Add-MsiProperty ProductLanguage 1033
     Add-MsiProperty Manufacturer MKVCraft
     Add-MsiProperty ARPNOMODIFY 1
+    # The non-advertised Start menu shortcut inherits the executable's icon.
+    New-MsiTable Icon '[Name] CHAR(72) NOT NULL, [Data] OBJECT NOT NULL' '[Name]'
+    $icon = Invoke-MsiMethod $installer CreateRecord @(1)
+    Invoke-MsiMethod $icon SetStream @(1,"$root\packaging\mkvcraft.ico")
+    Invoke-MsiSql 'INSERT INTO `Icon` (`Name`,`Data`) VALUES (''MKVCraft.ico'',?)' $icon
+    Add-MsiProperty ARPPRODUCTICON 'MKVCraft.ico'
     Add-MsiProperty SecureCustomProperties 'OLDVERSION;NEWERVERSION'
     if ($Machine) { Add-MsiProperty ALLUSERS 1 }
     New-MsiTable Directory '[Directory] CHAR(72) NOT NULL, [Directory_Parent] CHAR(72), [DefaultDir] CHAR(255) NOT NULL LOCALIZABLE' '[Directory]'
@@ -151,3 +174,4 @@ $hashes = foreach ($item in ($files+@($portable))) {
     "$hash  $item"
 }
 $hashes | Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Encoding ascii
+$hashes | Set-Content -LiteralPath "$out\MKVCraft-$version-Windows-x64-SHA256SUMS.txt" -Encoding ascii

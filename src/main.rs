@@ -6,16 +6,24 @@
 #[cfg(test)]
 mod aacs;
 mod aacs_pipeline;
+mod ai;
+mod ai_ui;
 mod bd;
 mod bits;
 mod codecs;
 mod drive_tools;
 mod firmware;
+mod firmware_archive;
 mod image;
 mod lang;
 #[cfg(any(target_os = "linux", test))]
 mod linux_drive;
 mod look;
+mod mcp;
+mod mcp_access;
+mod mcp_jobs;
+mod mcp_setup;
+mod mcp_ui;
 mod mkv;
 #[cfg(feature = "mmbd")]
 mod mmbd;
@@ -71,6 +79,15 @@ fn print_disc(disc: &bd::Disc) {
 
 /// The command-line modes, used for testing without the window. Returns the exit code.
 fn command_line(args: &[String]) -> Option<i32> {
+    if args.first().is_some_and(|s| s == "--mcp") {
+        return Some(match mcp::run(&args[1..]) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error}");
+                2
+            }
+        });
+    }
     // Dispatch before settings or hardware discovery. There is no device argument.
     if args.first().is_some_and(|s| s == "--firmware-self-test") {
         if args.len() != 1 {
@@ -361,9 +378,18 @@ fn main() {
     }
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("MKVCraft")
+        .with_icon(
+            eframe::icon_data::from_png_bytes(include_bytes!("../packaging/mkvcraft.png"))
+                .expect("embedded MKVCraft icon"),
+        )
         .with_inner_size([1040.0, 700.0])
         .with_min_inner_size([760.0, 480.0]);
     if screenshot.is_some() || test_report.is_some() {
+        if screenshot.is_some() && view.as_deref() == Some("chat") {
+            viewport = viewport
+                .with_min_inner_size([440., 460.])
+                .with_inner_size([660., 700.]);
+        }
         // A check must not get in the person's way: no focus, and behind other windows.
         viewport = viewport.with_active(false);
         #[cfg(windows)]

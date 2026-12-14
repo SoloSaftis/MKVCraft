@@ -14,23 +14,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const FIND: &str = "https://freemkv.org/firmware/find/";
+const FIND: &str = "https://freemkv.org/firmware/find/";
 pub const TOOL_URL:&str="https://github.com/freemkv/freemkv-firmware/releases/download/v0.18.4/freemkv-flash-x86_64-windows.zip";
 const TOOL_SHA: &str = "941ce2613212566a8cedfa3bacd2c28dc63bcd8bbaaf53818ac41a30ad79f798";
 const SDF_SHA: &str = "2d00c35334f203164562bdb1c1f9d1776431ca2b64a0c5c73f1610e3b91ccf63";
 const MAX: u64 = 16 << 20;
 pub static DEVICE: Mutex<()> = Mutex::new(());
 type Result<T> = std::result::Result<T, String>;
-pub fn folder() -> PathBuf {
-    #[cfg(debug_assertions)]
+pub fn library_folder() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe
-            .ancestors()
-            .find(|p| p.ends_with("app") && p.join("firmware/catalog.tsv").is_file())
-        {
+        if let Some(dir) = exe.ancestors().skip(1).take(3).find(|p| {
+            (p.join("Cargo.toml").is_file() || Some(*p) == exe.parent())
+                && p.join("firmware/catalog.tsv").is_file()
+                && p.join("firmware/imported").is_dir()
+        }) {
             return dir.join("firmware");
         }
     }
+    folder()
+}
+
+// Flash sessions and their lock always stay in per-user storage.
+fn folder() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         std::env::var_os("XDG_DATA_HOME")
@@ -46,7 +51,7 @@ pub fn folder() -> PathBuf {
         .join("MKVCraft/firmware")
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Image {
     pub hash: &'static str,
     pub size: u64,
@@ -60,7 +65,9 @@ pub struct Image {
     raw: &'static str,
     pub name: &'static str,
 }
-pub fn catalog() -> impl Iterator<Item = Image> {
+// The publisher inventory can establish the identity of installed firmware.
+// It is never itself a list of proposed targets.
+fn inventory() -> impl Iterator<Item = Image> {
     include_str!("../firmware/catalog.tsv").lines().filter_map(|row| {
         let fields: [&str; 11] = row.split('\t').collect::<Vec<_>>().try_into().ok()?;
         let [hash, size, family, maker, model, revision, platform, destination, origin, raw, name] = fields;
@@ -70,10 +77,53 @@ pub fn catalog() -> impl Iterator<Item = Image> {
         })
     })
 }
+// Exact OEM hashes and identities reviewed against both the MakeMKV SDF
+// list and its native UHD drive guide. See README for evidence and limits.
+pub fn catalog() -> impl Iterator<Item = Image> {
+    static APPROVED: std::sync::LazyLock<Vec<Image>> = std::sync::LazyLock::new(|| {
+        let allowed = include_str!("../firmware/libredrive.tsv");
+        inventory()
+            .filter(|i| {
+                i.oem
+                    && i.family == "pioneer"
+                    && i.maker == "PIONEER"
+                    && allowed.lines().any(|line| {
+                        line.split('\t').eq([
+                            i.hash,
+                            i.model,
+                            i.revision,
+                            i.platform,
+                            i.destination,
+                        ])
+                    })
+            })
+            .collect()
+    });
+    APPROVED.iter().copied()
+}
+
+pub fn change_needed(d: &Drive, report: &Libre) -> Result<()> {
+    if report.values[0].eq_ignore_ascii_case("enabled") {
+        return Err("LibreDrive is already enabled. Keep the installed firmware.".into());
+    }
+    if catalog().any(|i| matches_drive(i, d) && i.revision == d.info.firmware) {
+        return Err("The installed revision is listed for LibreDrive on UHD hardware. Keep it and check the current MakeMKV SDF data first.".into());
+    }
+    if !matches!(report.values[0].as_str(), "Not supported" | "Unsupported")
+        || report.values[5] == "Yes"
+        || report.values[6] == "Yes"
+    {
+        return Err(
+            "No confirmed need for a firmware change. Check MakeMKV and current SDF data first."
+                .into(),
+        );
+    }
+    Ok(())
+}
 fn digest(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
-fn bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
+pub(crate) fn bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
     let md = fs::symlink_metadata(path).map_err(|_| "Cannot find the selected file.")?;
     if !md.is_file() || crate::vfs::is_link(&md) || md.len() > max || md.len() == 0 {
         return Err("Choose a regular file within the size limit.".into());
@@ -97,6 +147,58 @@ fn create(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+pub struct Bundled {
+    pub name: &'static str,
+    pub hash: &'static str,
+    data: &'static [u8],
+}
+static BUNDLED: &[Bundled] = include!(concat!(env!("OUT_DIR"), "/firmware_pack.rs"));
+pub fn bundled() -> impl Iterator<Item = &'static Bundled> {
+    BUNDLED
+        .iter()
+        .filter(|b| catalog().any(|i| i.hash == b.hash && i.name == b.name))
+}
+
+/// The local pack manifest confirms copy integrity only. The catalogue and
+/// OEM checks in identify and Plan still govern eligibility for a write.
+pub fn unpack(dir: &Path, stop: &AtomicBool) -> Result<String> {
+    if bundled().next().is_none() {
+        return Err("This build contains no bundled images.".into());
+    }
+    fs::create_dir_all(dir).map_err(|_| "Cannot create firmware library.")?;
+    if crate::vfs::is_link(&fs::symlink_metadata(dir).map_err(|_| "Cannot inspect library.")?) {
+        return Err("Choose a normal directory for the firmware library.".into());
+    }
+    for item in bundled() {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped. Previously extracted images are retained.".into());
+        }
+        if digest(item.data) != item.hash {
+            return Err("Embedded image checksum mismatch.".into());
+        }
+        let file = dir.join(item.name);
+        if !file
+            .try_exists()
+            .map_err(|_| "Cannot inspect existing firmware.")?
+        {
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)
+                .map_err(|_| "Cannot create a temporary image.")?;
+            tmp.write_all(item.data)
+                .and_then(|_| tmp.as_file().sync_all())
+                .map_err(|_| "Cannot write firmware image.")?;
+            tmp.persist_noclobber(&file)
+                .map_err(|_| "Cannot save firmware. Existing files are preserved.")?;
+        }
+        if digest(&bounded(&file, MAX)?) != item.hash {
+            return Err(format!("{} differs. Nothing overwritten.", item.name));
+        }
+    }
+    Ok(format!(
+        "Verified {} offline images. Device safety checks still apply.",
+        bundled().count()
+    ))
+}
+
 pub fn matches_drive(i: Image, d: &Drive) -> bool {
     let maker = d.info.maker.trim();
     let mut model = d.info.model.trim();
@@ -117,7 +219,7 @@ pub fn identify(path: &Path) -> Result<Image> {
     });
     let item = candidates
         .next()
-        .ok_or("Unknown checksum. This file cannot be flashed.")?;
+        .ok_or("No verified LibreDrive UHD match. This file is blocked.")?;
     if candidates.next().is_some() {
         return Err("Ambiguous image identity. Select a complete package.".into());
     }
@@ -157,10 +259,22 @@ fn published_list(page: &str) -> Result<Vec<(Image, String)>> {
 }
 
 pub fn sync(dest: &Path, stop: &AtomicBool, progress: impl Fn(usize, usize)) -> Result<String> {
-    // A restricted download must be completed in the publisher's browser flow.
-    let html = crate::updates::fetch(FIND, 16 << 20)?;
+    // Only the public catalogue and publisher-provided downloads are used.
+    if stop.load(Ordering::Relaxed) {
+        return Err("Stopped before downloading.".into());
+    }
+    let Ok(html) = crate::updates::fetch(FIND, 16 << 20) else {
+        return crate::firmware_archive::download(dest, stop, progress);
+    };
     let page = std::str::from_utf8(&html).map_err(|_| "Unreadable firmware directory.")?;
-    let list = published_list(page)?;
+    // The publisher also distributes a complete public release archive.
+    // Never derive individual URLs from the gated finder.
+    let Ok(list) = published_list(page) else {
+        return crate::firmware_archive::download(dest, stop, progress);
+    };
+    if list.len() != catalog().count() {
+        return crate::firmware_archive::download(dest, stop, progress);
+    }
     let mut count = 0;
     for (i, key) in &list {
         if stop.load(Ordering::Relaxed) {
@@ -297,7 +411,11 @@ pub fn libre(d: &Drive) -> Result<Libre> {
     parse_info(&read_command(c, 15)?)
 }
 
-fn compatible(d: &Drive, i: Image, report: &Libre) -> Result<()> {
+pub fn compatible(d: &Drive, i: Image, report: &Libre) -> Result<()> {
+    change_needed(d, report)?;
+    if !catalog().any(|x| x == i) {
+        return Err("No verified LibreDrive UHD target.".into());
+    }
     if d.disc_present() {
         return Err("Remove the disc and close the empty tray first.".into());
     }
@@ -325,6 +443,9 @@ fn compatible(d: &Drive, i: Image, report: &Libre) -> Result<()> {
     if i.revision == d.info.firmware {
         return Err("The drive already reports this revision.".into());
     }
+    if i.revision < d.info.firmware.as_str() {
+        return Err("Firmware downgrades are blocked.".into());
+    }
     let platform = report.values[1]
         .split_whitespace()
         .last()
@@ -336,7 +457,7 @@ fn compatible(d: &Drive, i: Image, report: &Libre) -> Result<()> {
     {
         return Err("Pioneer destination identity mismatch.".into());
     }
-    if !catalog().any(|x| {
+    if !inventory().any(|x| {
         x.family == i.family
             && matches_drive(x, d)
             && x.revision == d.info.firmware
@@ -619,7 +740,7 @@ fn example() -> Result<(Drive, Image, Libre)> {
         info: source::DriveInfo {
             maker: "PIONEER".into(),
             model: "BD-RW  BDR-S12JX".into(),
-            firmware: "1.01".into(),
+            firmware: "1.02".into(),
             serial: "test-only".into(),
             reads_known: true,
             reads_bluray: true,
@@ -631,9 +752,9 @@ fn example() -> Result<(Drive, Image, Libre)> {
         file_system: String::new(),
     };
     let i = catalog()
-        .find(|i| matches_drive(*i, &d) && i.revision == "1.02")
+        .find(|i| matches_drive(*i, &d) && i.revision == "1.03")
         .ok_or("Catalogue is missing the diagnostic image.")?;
-    let report=parse_info("Embedded Info Strings:\n8000:LibreDrive Information\n8013:Status\n8105:Enabled\n8001:Drive platform\n:RS8F01\n8003:Firmware version\n:1.01/ID72\n8006:BD raw data read\n8100:Yes\n[Other] Embedded Info Strings:\n8000:Other\n8013:Status\n:Possible")?;
+    let report=parse_info("Embedded Info Strings:\n8000:LibreDrive Information\n8013:Status\n8102:Not supported\n8001:Drive platform\n:RS8F01\n8003:Firmware version\n:1.02/ID72\n8006:BD raw data read\n8101:No\n[Other] Embedded Info Strings:\n8000:Other\n8013:Status\n:Possible")?;
     Ok((d, i, report))
 }
 
@@ -666,7 +787,7 @@ pub fn self_test() -> Result<String> {
         (
             "same revision",
             Image {
-                revision: "1.01",
+                revision: "1.02",
                 ..image
             },
         ),
@@ -698,9 +819,15 @@ pub fn self_test() -> Result<String> {
         "invalid drive letter",
         "unknown revision",
         "missing report",
+        "already enabled",
+        "possible",
+        "working revision",
+        "inconsistent status",
+        "unlisted target",
     ] {
         let mut d = drive.clone();
         let mut r = report.clone();
+        let mut target = image;
         match case {
             "disc present" => d.has_disc = true,
             "serial missing" => d.info.serial.clear(),
@@ -708,9 +835,21 @@ pub fn self_test() -> Result<String> {
             "no capabilities" => d.info.reads_known = false,
             "invalid drive letter" => d.letter = "--help".into(),
             "unknown revision" => d.info.firmware = "0.00".into(),
+            "already enabled" => r.values[0] = "Enabled".into(),
+            "possible" => r.values[0] = "Possible, not yet enabled".into(),
+            "working revision" => {
+                d.info.firmware = "1.01".into();
+                r.values[3] = "1.01/ID72".into();
+            }
+            "inconsistent status" => r.values[5] = "Yes".into(),
+            "unlisted target" => {
+                target = inventory()
+                    .find(|x| matches_drive(*x, &d) && x.revision == "1.04")
+                    .ok_or("Missing blocked control.")?
+            }
             _ => r = Libre::default(),
         }
-        if compatible(&d, image, &r).is_ok() {
+        if compatible(&d, target, &r).is_ok() {
             return Err(format!("Unexpected approval for {case}."));
         }
         passed += 1;
@@ -728,11 +867,11 @@ mod tests {
     fn offline_diagnostic_is_complete() {
         assert!(self_test()
             .unwrap()
-            .starts_with("14 offline checks passed."));
+            .starts_with("19 offline checks passed."));
     }
     #[test]
     fn read_only_report_uses_current_block() {
-        let (_, _, r) = example();
+        let r=parse_info("Embedded Info Strings:\n8000:LibreDrive Information\n8013:Status\n8105:Enabled\n8001:Drive platform\n:RS8F01\n8003:Firmware version\n:1.01/ID72\n8006:BD raw data read\n8100:Yes\n[Other] Embedded Info Strings:\n8000:Other\n8013:Status\n:Possible").unwrap();
         assert_eq!(r.values[0], "Enabled");
         assert_eq!(r.values[5], "Yes");
         assert_eq!(r.values[7], "");
@@ -791,9 +930,26 @@ mod tests {
         assert!(published_list(&format!("{page}<div id=\"firmware-download-config\">")).is_err());
     }
     #[test]
+    fn only_reviewed_uhd_revisions_are_visible() {
+        let (drive, _, _) = example();
+        let revisions: Vec<_> = catalog()
+            .filter(|i| matches_drive(*i, &drive))
+            .map(|i| i.revision)
+            .collect();
+        assert_eq!(revisions, ["1.01", "1.03", "1.05"]);
+        let supported: Vec<_> = catalog().collect();
+        assert_eq!(supported.len(), 58);
+        assert_eq!(
+            supported.len(),
+            include_str!("../firmware/libredrive.tsv").lines().count()
+        );
+        assert!(supported.iter().all(|i| i.oem && i.family == "pioneer"));
+        assert!(bundled().all(|b| catalog().any(|i| i.hash == b.hash && i.name == b.name)));
+    }
+    #[test]
     fn package_names_unique_and_hashes_complete() {
         let mut names = std::collections::HashSet::new();
-        for i in catalog() {
+        for i in inventory() {
             assert!(names.insert(i.name.to_lowercase()));
             assert!(!i.name.contains(['/', '\\', ':']) && i.name.ends_with(".tar"));
             assert_eq!(hex::decode(i.hash).unwrap().len(), 32);

@@ -104,6 +104,8 @@ type Response = Result<Done, String>;
 pub struct Tools {
     pub open: bool,
     input: Option<PathBuf>,
+    library: Option<PathBuf>,
+    selected_drive: Option<Drive>,
     archive: Option<PathBuf>,
     plan: Option<Box<fw::Plan>>,
     phrase: String,
@@ -181,6 +183,11 @@ impl Tools {
         if self.writing && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        if self.selected_drive.as_ref() != drive {
+            self.selected_drive = drive.cloned();
+            self.input = None;
+            self.reset();
+        }
         if self.plan.as_ref().is_some_and(|p| !p.valid(drive)) {
             self.reset();
             self.result = "Drive changed or the check expired. Check again.".into();
@@ -215,42 +222,77 @@ impl Tools {
                     ui.small("Uses simulated drives only.");
                 });
                 ui.separator();
-                ui.label(look::heading("Firmware library",14.).color(p.strong));
-                let library=fw::folder();
-                let pack=library.join("imported");
-                let count=std::fs::read_dir(&pack).map(|r|r.take(2500).count()).unwrap_or_default();
-                ui.label(format!("{count} local files   ·   {} packages in the trusted catalogue",fw::catalog().count()));
-                if let Some(d)=drive{
-                    let matches:Vec<_>=fw::catalog().filter(|i|fw::matches_drive(*i,d)).map(|i|i.revision).collect();
-                    if !matches.is_empty(){ui.label(format!("Model revisions listed   {}",matches.join("  ·  ")));}
+                ui.label(look::heading("LibreDrive for Ultra HD Blu-ray",15.).color(p.strong));
+                ui.small("Only documented LibreDrive revisions for native UHD drives are eligible. An update cannot add missing UHD hardware.");
+                let Some(d)=drive else {return};
+                let Some(info)=report.current(d) else {
+                    ui.label("No current LibreDrive report. Firmware changes are blocked.");
+                    return;
+                };
+                if let Err(reason)=fw::change_needed(d,info){
+                    ui.colored_label(if info.values[0]=="Enabled"{p.ok}else{p.warn},reason);
+                    ui.small("A working drive needs no firmware update. Check a UHD disc to confirm reading.");
+                    return;
                 }
+                if d.disc_present() || !idle || testing {
+                    ui.label("Close the source, remove the disc and close the empty tray before checking.");
+                    return;
+                }
+                let targets:Vec<_>=fw::catalog().filter(|i|fw::compatible(d,*i,info).is_ok()).collect();
+                if targets.is_empty(){
+                    ui.label("No verified LibreDrive UHD change for this hardware. Keep the installed firmware.");
+                    return;
+                }
+                let library=fw::library_folder();
+                let pack=self.library.clone().unwrap_or_else(||library.join("imported"));
                 ui.horizontal_wrapped(|ui|{
-                    ui.hyperlink_to("Find firmware ↗",fw::FIND);
-                    if ui.button("Download all available…").clicked(){
-                        if let Some(path)=rfd::FileDialog::new().set_title("Choose a folder for all published firmware packages").set_directory(&library).pick_folder(){
+                    if ui.button("Choose library folder…").clicked(){
+                        if let Some(path)=rfd::FileDialog::new().set_directory(&library).pick_folder(){
                             self.reset();
+                            self.input=None;
+                            self.library=Some(path);
+                            return;
+                        }
+                    }
+                    if fw::bundled().any(|b|targets.iter().any(|i|i.hash==b.hash)) && ui.button("Extract offline packages").clicked(){
+                        self.reset();
+                        let dest=pack.clone();
+                        self.run("Checking offline packages…",move||fw::unpack(&dest,&AtomicBool::new(false)).map(Done::Complete));
+                    }
+                    if ui.button("Download UHD library…").clicked(){
+                        if let Some(path)=rfd::FileDialog::new().set_title("Choose a folder for the LibreDrive UHD library").set_directory(&library).pick_folder(){
+                            self.reset();
+                            self.library=Some(path.clone());
+                            self.input=None;
                             let flag=Arc::new(AtomicBool::new(false));self.stop=Some(flag.clone());
                             let (tx,rx)=mpsc::channel();self.progress=Some(rx);
-                            self.run("Checking the publisher’s download list…",move||fw::sync(&path,&flag,|a,b|{let _=tx.send((a,b));}).map(Done::Complete))
+                            self.run("Verifying LibreDrive UHD packages…",move||fw::sync(&path,&flag,|a,b|{let _=tx.send((a,b));}).map(Done::Complete))
                         }
                     }
                 });
-                ui.small("Only public packages with matching checksums are saved. If verification is required, use the publisher’s finder.");
+                ui.small("The full download transfers up to 1.5 GB. Only reviewed UHD packages are saved.");
                 ui.separator();
-                ui.label(look::heading(if cfg!(windows){"Check and flash"}else{"Check a firmware file"},14.).color(p.strong));
-                ui.colored_label(p.warn,"Flashing can disable LibreDrive or permanently damage the drive. Skip it if your discs already read correctly.");
-                ui.horizontal_wrapped(|ui|{
-                    if ui.button("Choose firmware…").clicked(){
-                        if let Some(path)=rfd::FileDialog::new().set_directory(if pack.is_dir(){&pack}else{&library}).add_filter("Firmware",&["tar","bin"]).pick_file(){
-                            self.reset();self.input=Some(path.clone());
+                ui.colored_label(p.warn,"Firmware changes can permanently damage a drive. No package guarantees success.");
+                for image in &targets{
+                    let path=pack.join(image.name);
+                    let exists=path.is_file();
+                    let label=if exists {"Check package"} else {"Missing locally"};
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(format!("{}   ·   {}",image.model,image.revision));
+                        if ui.add_enabled(exists,egui::Button::new(label)).clicked(){
+                            self.reset();
+                            self.input=None;
                             self.result=match fw::identify(&path){
-                                Ok(i)=>format!("{}  {}   ·   {}",i.model,i.revision,if !i.oem{"Community image blocked"}else if drive.is_some_and(|d|fw::matches_drive(i,d)){"Model matches. Hardware checks still required."}else{"Wrong model. Blocked."}),
-                                Err(e)=>e
+                                Ok(found) if &found==image=>{
+                                    self.input=Some(path);
+                                    "Verified package. Live hardware checks still required.".into()
+                                }
+                                _=>"Package verification failed. Change blocked.".into()
                             };
                         }
-                    }
-                    ui.label(file_label(&self.input));
-                });
+                    });
+                }
+                ui.label(file_label(&self.input));
                 if !cfg!(all(windows,target_arch="x86_64")){
                     if !self.result.is_empty(){ui.label(&self.result);}
                     ui.small("Linux supports file identification and offline tests. Writing firmware requires the verified Windows helper.");

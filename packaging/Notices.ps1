@@ -12,6 +12,8 @@ $document = [Text.StringBuilder]::new()
 [void]$document.AppendLine('MKVCraft third-party notices for Windows and Linux x64')
 [void]$document.AppendLine('Dependency inventory, including build dependencies. Upstream license choices are shown as declared.')
 [void]$document.AppendLine('Firmware catalogue metadata comes from freemkv/marketing at c02e8419874a7dd7061e31745d0fbaa097d636b6. No firmware images are distributed.')
+[void]$document.AppendLine('Chat provider presets and streaming adapted from Craft Anything (6135cd20).')
+[void]$document.AppendLine([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'craft-anything-MIT.txt')))
 foreach ($p in ($packages | Where-Object source | Sort-Object name,version -Unique)) {
     $base = Split-Path $p.manifest_path
     $files = @(Get-ChildItem -LiteralPath $base -File | Where-Object Name -Match '^(license|licence|notice|copying|copyright)([-_.]|$)' | Sort-Object Name)

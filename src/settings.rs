@@ -62,6 +62,7 @@ pub struct Settings {
     /// Empty means "find one for me": `load()` looks in the usual spots so a person who has
     /// already put a key database somewhere sensible does not have to type its path in.
     pub keys_path: String,
+    pub ai: crate::ai::Config,
 }
 
 impl Default for Settings {
@@ -87,6 +88,7 @@ impl Default for Settings {
             drive_bus: String::new(),
             drive_firmware_date: String::new(),
             keys_path: String::new(),
+            ai: crate::ai::Config::default(),
         }
     }
 }
@@ -162,6 +164,8 @@ impl Settings {
                 "drive_serial" => self.drive_serial = v.to_string(),
                 "drive_bus" => self.drive_bus = v.to_string(),
                 "drive_firmware_date" => self.drive_firmware_date = v.to_string(),
+                "ai_base" => self.ai.base = v.into(),
+                "ai_model" => self.ai.model = v.into(),
                 "keys_path" => self.keys_path = v.to_string(),
                 "theme" => {
                     self.theme = match v {
@@ -217,6 +221,9 @@ impl Settings {
             *f = f.trim().chars().filter(|c| !c.is_control()).collect();
         }
         self.keys_path = self.keys_path.trim().to_string();
+        if self.ai.validate().is_err() {
+            self.ai = crate::ai::Config::default();
+        }
     }
 
     pub fn to_text(&self) -> String {
@@ -232,8 +239,8 @@ impl Settings {
             ThemeChoice::Dark => "dark",
         };
         format!(
-            "min_title_seconds = {}\nretry_count = {}\nread_buffer_mb = {}\ndestination_type = {}\ndestination_dir = {}\npreferred_language = {}\nselection_rule = {}\nname_template = {}\nexpert_mode = {}\nshow_log = {}\nlast_open_dir = {}\ntheme = {}\ndrive_letter = {}\ndrive_maker = {}\ndrive_model = {}\ndrive_firmware = {}\ndrive_serial = {}\ndrive_bus = {}\ndrive_firmware_date = {}\nkeys_path = {}\n",
-            self.min_title_seconds, self.retry_count, self.read_buffer_mb, dt, self.destination_dir, self.preferred_language, self.selection_rule, self.name_template, self.expert_mode as u8, self.show_log as u8, self.last_open_dir, theme, self.drive_letter, self.drive_maker, self.drive_model, self.drive_firmware, self.drive_serial, self.drive_bus, self.drive_firmware_date, self.keys_path
+            "min_title_seconds = {}\nretry_count = {}\nread_buffer_mb = {}\ndestination_type = {}\ndestination_dir = {}\npreferred_language = {}\nselection_rule = {}\nname_template = {}\nexpert_mode = {}\nshow_log = {}\nlast_open_dir = {}\ntheme = {}\ndrive_letter = {}\ndrive_maker = {}\ndrive_model = {}\ndrive_firmware = {}\ndrive_serial = {}\ndrive_bus = {}\ndrive_firmware_date = {}\nkeys_path = {}\nai_base = {}\nai_model = {}\n",
+            self.min_title_seconds, self.retry_count, self.read_buffer_mb, dt, self.destination_dir, self.preferred_language, self.selection_rule, self.name_template, self.expert_mode as u8, self.show_log as u8, self.last_open_dir, theme, self.drive_letter, self.drive_maker, self.drive_model, self.drive_firmware, self.drive_serial, self.drive_bus, self.drive_firmware_date, self.keys_path,self.ai.base,self.ai.model
         )
     }
 
@@ -321,6 +328,10 @@ mod tests {
     #[test]
     fn text_round_trip_and_limits() {
         let s = Settings {
+            ai: crate::ai::Config {
+                base: "https://example.org/v1".into(),
+                model: "chat".into(),
+            },
             min_title_seconds: 30,
             preferred_language: "nor".into(),
             destination_type: DestinationType::Custom,

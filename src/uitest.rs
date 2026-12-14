@@ -218,6 +218,8 @@ fn steps(has_source: bool, can_save: bool) -> Vec<Step> {
     s("click Reading", Do::Click, 36);
     s("pointer on Language", Do::Hover("set.language"), 20);
     s("click Language", Do::Click, 36);
+    s("pointer on AI", Do::Hover("set.ai"), 20);
+    s("click AI", Do::Click, 36);
     s(
         "expert mode on, General tab",
         Do::Call(|a, _| {

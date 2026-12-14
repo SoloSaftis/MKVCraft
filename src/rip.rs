@@ -944,7 +944,7 @@ pub fn save_titles(
 
 // Disc names can come from a UDF image. Reject device aliases and names Windows
 // would silently normalize, as well as paths and alternate data streams.
-fn safe_backup_name(name: &str) -> bool {
+pub(crate) fn safe_backup_name(name: &str) -> bool {
     if name.is_empty()
         || name.ends_with(['.', ' '])
         || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])

@@ -2,3 +2,4 @@
 # Preserve upstream notices byte for byte, including their original spacing.
 THIRD-PARTY.txt -text -whitespace
 *.png binary
+*.ico binary

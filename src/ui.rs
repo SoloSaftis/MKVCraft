@@ -54,6 +54,7 @@ enum SettingsTab {
     Language,
     Selection,
     Keys,
+    Ai,
 }
 
 enum Action {
@@ -122,6 +123,8 @@ pub struct App {
     settings_tab: SettingsTab,
     draft: Settings,
     show_about: bool,
+    mcp_setup: crate::mcp_setup::Setup,
+    chat: crate::ai_ui::Chat,
     message: Option<(String, String)>,
     confirm_overwrite: Option<Vec<PathBuf>>,
     screenshot: Option<Screenshot>,
@@ -249,6 +252,8 @@ impl App {
             show_settings: false,
             settings_tab: SettingsTab::Video,
             show_about: false,
+            mcp_setup: Default::default(),
+            chat: Default::default(),
             message: None,
             confirm_overwrite: None,
             screenshot,
@@ -268,8 +273,14 @@ impl App {
         // For test pictures: start with a dialog already open.
         match view.as_deref() {
             Some("settings") => app.show_settings = true,
+            Some("ai") => {
+                app.show_settings = true;
+                app.settings_tab = SettingsTab::Ai;
+            }
+            Some("chat") => app.chat.launch(&ctx),
             Some("firmware") => app.tools.open = true,
             Some("about") => app.show_about = true,
+            Some("mcp") => app.mcp_setup.open = true,
             Some("progress") => app.job = Some(stand_in_job()),
             _ => {}
         }
@@ -299,6 +310,7 @@ impl App {
             self.settings_tab as u8,
             self.show_settings,
             self.show_about,
+            self.mcp_setup.open,
             self.message.is_some(),
             self.confirm_overwrite.is_some(),
         )
@@ -973,6 +985,7 @@ impl App {
                 }
             }
             Action::Settings => {
+                self.chat.begin_settings();
                 self.draft = self.settings.clone();
                 self.show_settings = true;
             }
@@ -1149,7 +1162,18 @@ impl App {
                 }
             });
             uitest::mark(ui, "menu.view", view.response.rect);
+            if ui
+                .button("AI chat")
+                .on_hover_text("Open chat in a separate window")
+                .clicked()
+            {
+                self.chat.launch(ui.ctx());
+            }
             let help = ui.menu_button("Help", |ui| {
+                if ui.button("Connect an AI client…").clicked() {
+                    self.mcp_setup.open = true;
+                    ui.close();
+                }
                 if ui.button("About").clicked() {
                     actions.push(Action::About);
                     ui.close();
@@ -1971,6 +1995,7 @@ impl App {
         if new.theme != self.settings.theme {
             look::set_theme(ctx, new.theme);
         }
+        self.chat.apply(&self.settings.ai, &new.ai);
         self.settings = new.clone();
         self.draft = new;
         if !self.testing() {
@@ -2016,6 +2041,7 @@ impl App {
         }
         let mut close = false;
         let mut apply = false;
+        let mut launch_chat = false;
         // One size for every tab, so the window never jumps when the tab changes: a fixed
         // width, and a body of fixed height between the tabs and the buttons.
         egui::Modal::new(egui::Id::unique("settings")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
@@ -2025,7 +2051,7 @@ impl App {
                 close = true;
             }
             let d = &mut self.draft;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let r = ui.selectable_value(&mut self.settings_tab, SettingsTab::Video, "Video");
                 uitest::mark(ui, "set.video", r.rect);
                 let r = ui.selectable_value(&mut self.settings_tab, SettingsTab::General, "General");
@@ -2039,6 +2065,8 @@ impl App {
                 }
                 let r = ui.selectable_value(&mut self.settings_tab, SettingsTab::Keys, "Disc keys");
                 uitest::mark(ui, "set.keys", r.rect);
+                let r = ui.selectable_value(&mut self.settings_tab, SettingsTab::Ai, "AI");
+                uitest::mark(ui, "set.ai", r.rect);
             });
             ui.separator();
             let body = Vec2::new(ui.available_width(), 320.0);
@@ -2136,6 +2164,9 @@ impl App {
                         }
                         ui.add(egui::Label::new(RichText::new("Steps are separated by commas: +sel:… ticks, -sel:… unticks, =N:… sets the order weight. Words: all, video, audio, subtitle, favlang, nolang, mono, stereo, multi, lossy, lossless, havecore, single, or a language code such as eng. The first video track of a title always stays ticked.").color(p.muted).size(12.0)).wrap());
                     }
+                    SettingsTab::Ai => {
+                        if self.chat.settings(ui,&mut d.ai) { launch_chat=true;apply=true;close=true; }
+                    }
                     SettingsTab::Keys => {
                         ui.label(look::heading("Disc keys you add yourself", 13.5).color(p.strong));
                         ui.add(egui::Label::new(RichText::new("No keys are included. For protected discs, choose a database you are authorized to use. MKVCraft saves only its location.").color(p.muted).size(12.0)).wrap());
@@ -2169,6 +2200,7 @@ impl App {
                 if ui.button("Defaults").clicked() {
                     let keep = self.draft.clone();
                     self.draft = Settings::default();
+                    self.chat.end_settings();
                     self.draft.last_open_dir = keep.last_open_dir;
                     self.draft.drive_letter = keep.drive_letter;
                     self.draft.drive_maker = keep.drive_maker;
@@ -2198,14 +2230,23 @@ impl App {
             });
         });
         if apply {
+            if self.draft.ai.validate().is_err() {
+                self.settings_tab = SettingsTab::Ai;
+                return;
+            }
             self.apply_settings(ctx);
+            if launch_chat {
+                self.chat.launch(ctx);
+            }
         }
         if close || dialog_escape(ctx) {
+            self.chat.end_settings();
             self.show_settings = false;
         }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.mcp_setup.show(ctx);
         if self.show_about {
             let mut open = true;
             egui::Modal::new(egui::Id::unique("about")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
@@ -2220,7 +2261,7 @@ impl App {
                 ui.add(egui::Label::new(RichText::new("The app reads back and checks saved files before reporting success.").color(p.muted)).wrap());
                 ui.add_space(4.0);
                 let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
-                ui.label(RichText::new(format!("{bits}  ·  Keys and firmware are supplied separately.")).color(p.muted).size(12.0));
+                ui.label(RichText::new(format!("{bits}  ·  Disc keys are supplied separately.")).color(p.muted).size(12.0));
                 ui.collapsing("Third-party notices", |ui| {
                     static LINES: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
                     let lines = LINES.get_or_init(|| concat!(include_str!("../firmware/LICENSE.txt"), "\n", include_str!("../THIRD-PARTY.txt")).lines().collect());
@@ -2497,6 +2538,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drawn_dark = ui.visuals().dark_mode;
+        // eframe captures the root surface. Render the same chat layout directly
+        // for --view chat --screenshot, without opening a second native window.
+        if self.screenshot.is_some() && self.chat.capture(ui, &self.settings.ai) {
+            self.handle_screenshot(&ctx);
+            return;
+        }
         self.poll(&ctx);
         let idle = !self.busy();
         self.report.poll(
@@ -2566,6 +2613,12 @@ impl eframe::App for App {
                     });
             }
         });
+        if self.chat.show(&ctx, &self.settings.ai) {
+            self.settings_tab = SettingsTab::Ai;
+            if !self.show_settings {
+                self.act(Action::Settings, &ctx);
+            }
+        }
         self.settings_window(&ctx);
         self.dialogs(&ctx);
         let testing = self.testing();

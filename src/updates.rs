@@ -43,7 +43,7 @@ fn online_date(page: &str) -> Option<NaiveDateTime> {
     let at = s.find(|c: char| c.is_ascii_digit())?;
     NaiveDateTime::parse_from_str(s.get(at..at + 19)?, "%Y-%m-%d %H:%M:%S").ok()
 }
-fn check(path: &str) -> Result<String, String> {
+pub(crate) fn check(path: &str) -> Result<String, String> {
     let local = crate::aacs_pipeline::database(path).and_then(|db| {
         let mut bytes = Vec::new();
         std::fs::File::open(db)

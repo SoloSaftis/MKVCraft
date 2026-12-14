@@ -217,6 +217,7 @@ def package(exe):
         BIN: (binary, 0o755),
         "usr/share/applications/mkvcraft.desktop": ((PACK/"mkvcraft.desktop").read_bytes(), 0o644),
         "usr/share/doc/mkvcraft/README.md": ((ROOT/"README.md").read_bytes(), 0o644),
+        "usr/share/icons/hicolor/256x256/apps/mkvcraft.png": ((PACK/"mkvcraft.png").read_bytes(), 0o644),
         "usr/share/icons/hicolor/scalable/apps/mkvcraft.svg": ((PACK/"mkvcraft.svg").read_bytes(), 0o644),
         "usr/share/licenses/mkvcraft/THIRD-PARTY.txt": ((ROOT/"THIRD-PARTY.txt").read_bytes(), 0o644),
         "usr/share/licenses/mkvcraft/catalog.txt": ((ROOT/"firmware/LICENSE.txt").read_bytes(), 0o644)
