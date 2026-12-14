@@ -706,6 +706,9 @@ pub fn open_path_logged(path: &Path, log: &mut dyn FnMut(String)) -> Result<Sour
 
 /// Opens one source, or several loose video files from one folder.
 pub fn open_files(paths: &[PathBuf], log: &mut dyn FnMut(String)) -> Result<Source, String> {
+    if paths.is_empty() {
+        return Err("Choose at least one source file.".into());
+    }
     if paths.len() == 1 {
         return open_path_logged(&paths[0], log);
     }
@@ -1030,5 +1033,13 @@ mod feature_tests {
         let mut info = DriveInfo::default();
         read_features(&bad, &mut info);
         assert!(info.firmware_date.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn empty_file_selection_returns_an_error() {
+        assert!(super::open_files(&[], &mut |_| {}).is_err());
     }
 }

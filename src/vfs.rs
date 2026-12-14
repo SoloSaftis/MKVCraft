@@ -92,7 +92,12 @@ pub fn is_link(md: &fs::Metadata) -> bool {
 impl OsFs {
     pub fn new(root: &Path, label: String) -> Self {
         Self {
-            root: root.to_path_buf(),
+            // A bare relative file name has an empty parent, which read_dir rejects.
+            root: if root.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                root.to_path_buf()
+            },
             label,
         }
     }
@@ -172,5 +177,18 @@ impl DiscFs for OsFs {
 
     fn describe(&self) -> String {
         self.root.display().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_file_name_uses_current_directory() {
+        let parent = Path::new("clip.ts").parent().unwrap();
+        let fs = OsFs::new(parent, String::new());
+        assert_eq!(fs.root, Path::new("."));
+        assert!(fs.open("Cargo.toml").is_ok());
     }
 }
