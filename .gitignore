@@ -58,6 +58,9 @@
 !/docs/
 /docs/*
 !/docs/DOWNLOADS.md
+!/docs/keys/
+/docs/keys/*
+!/docs/keys/README.md
 !/docs/LINUX.md
 !/docs/MAINTENANCE.md
 !/docs/DRIVECRAFT.md

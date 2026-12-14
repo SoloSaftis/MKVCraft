@@ -4,7 +4,7 @@
 
 ## Choose one application package
 
-Start with the [official project releases](https://github.com/SoloSaftis/MKVCraft/releases/latest). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
+Choose [Linux v0.4.1](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.1) or [Windows v0.3.0](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
 
 | Computer | Package | How to start |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ An unprotected video file requires no drive update, AI account, key database or 
 | --- | --- | --- |
 | Read a Windows LibreDrive report | [MakeMKV](https://www.makemkv.com/download/) | Install the Windows edition from the publisher. MKVCraft checks the installed sdftool64.exe in the standard location against a pinned hash. An absent or different version leaves the report unavailable. |
 | Check drive support | [MakeMKV SDF guidance](https://forum.makemkv.com/forum/viewtopic.php?f=19&t=39869) and [supported revisions](https://forum.makemkv.com/forum/viewtopic.php?p=79712#p79712) | Let MakeMKV update its drive data. A working drive needs no firmware change. LibreDrive alone does not establish UHD capability. |
-| Select authorized disc data | Your own authorized keydb.cfg file or folder | Set the path in **Disc keys**. The optional update check compares the published FindVUK date. It does not install a database. No keys are supplied. Without suitable data use unprotected material. |
+| [Disc keys](keys/README.md) | Your own authorized [KEYDB.cfg file or folder](keys/README.md#2-select-the-file) | Set the path in **Disc keys**. The optional update check compares the published FindVUK date. No keys are supplied. See [database troubleshooting](keys/README.md#troubleshooting). |
 | Run local chat | [Ollama on Windows](https://ollama.com/download/windows), [Ollama on Linux](https://ollama.com/download/linux) or [LM Studio](https://lmstudio.ai/download) | Choose one server. Obtain a compatible chat model through its model manager under the model license. Load it, start the service, select **Settings → AI**, pick the preset and choose **Load models**. |
 | Use hosted chat | Your own provider with a compatible chat API | No plugin is needed. Use its HTTPS base address, model ID and your own key. Keep secrets out of URLs. Review [costs and privacy](../README.md#ai-chat). |
 | Connect an external AI client | A trusted [MCP client](https://modelcontextprotocol.io/docs/learn/architecture) supporting local stdio | The server ships inside MKVCraft. Use **Help → Connect an AI client** and the [permission guide](../README.md#connect-an-ai-client). Remove the client entry to disconnect. |

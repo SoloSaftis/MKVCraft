@@ -39,7 +39,7 @@ Copying both whole folders works. For a smaller transfer include the files shown
 
 Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu install `python3 binutils libxkbcommon-x11-0`. On Fedora or Arch use `python3 binutils libxkbcommon-x11` or `python binutils libxkbcommon-x11` respectively. The X11 keyboard library is necessary for X11 sessions and the X11 fallback on Wayland. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
 
-1. Compare package hashes against trusted originals. For local 0.4.1 packages use the original build manifests or your separate trusted backup. The [published v0.3.0 manifest](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) applies only to that older public release. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
+1. Compare package hashes against trusted originals. Use the [v0.4.1 release manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/SHA256SUMS.txt) for the public packages and an independent trusted backup for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
 2. From the parent folder run the following commands in order. Stop on any failure.
 
 ```sh
@@ -82,7 +82,9 @@ For a Wayland-only check, launch `env -u DISPLAY "$HOME/.local/bin/mkvcraft"` in
 
 ## If you have only GitHub
 
-For public setup, download the exact public DEB and `SHA256SUMS.txt` from v0.3.0 into `installers/Linux`. Save a copy of the manifest there as `SHA256SUMS`. For that older build add `--legacy --edition public` to both setup commands. Do not mix manifests from different builds. Alternatively [build from source](MAINTENANCE.md). Use `--edition personal` for a Personal-only transfer.
+For a system installation use the [DEB, RPM or Arch package](../README.md#linux-installation). For per-user public setup, place the [public DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft_0.4.1-1_amd64.deb) and the [v0.4.1 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/SHA256SUMS.txt) in `installers/Linux`. Save the manifest there as `SHA256SUMS`. Add `--edition public` to both setup commands. Leave out `--verify-library` for a public-only installation. Use `--legacy` only when restoring v0.3.0 with its original manifest. Alternatively [build from source](MAINTENANCE.md).
+
+If you moved an existing database from Windows, follow [Disc keys and KEYDB.cfg setup](keys/README.md) to select its Linux path.
 
 Neither repository supplies the personal executable, private source, firmware, keys or accounts. To reproduce Personal you must supply your own authorized materials and implementation or restore the private backup. See [edition requirements and rebuild instructions](MAINTENANCE.md#personal-edition). Never label a public binary as Personal to pass a missing-file check.
 

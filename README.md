@@ -1,6 +1,6 @@
 # <img src="packaging/mkvcraft.png" width="42" alt=""> MKVCraft
 
-[Download the latest release](https://github.com/SoloSaftis/MKVCraft/releases/latest) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
+[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
@@ -17,11 +17,17 @@ MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and sav
 To run the app from this checkout, follow the [development instructions](#development) and run `cargo run --locked`. If you already have a package, use the installation instructions below.
 
 1. On Linux, follow the instructions below. On Windows, choose the current-user installer for a personal installation, the all-users installer for a shared PC, or extract the portable ZIP. Use one option at a time.
-2. Open the disc. Check the drive information and scan results. For protected media, use **Disc keys** to choose your own authorized database. No keys are included. Unprotected media works without a database.
+2. Open the disc. Check the drive information and scan results. For protected media, see [Disc keys and KEYDB.cfg setup](docs/keys/README.md). No keys are included. Unprotected media works without a database.
 3. Select the titles, audio tracks and subtitles to save, choose a destination and select **Save titles**. Use **Back up** for a folder copy.
 4. Check the saved files before storing the original. Try a sample and verify playback on the intended player.
 
-The app saves settings in the current user's profile. On the first run it can reuse settings from Disc to MKV. The database path is stored locally. The update button checks a publication date and does not install a database or send disc identifiers. The [FindVUK Online Database](https://fvonline-db.bplaced.net/) link opens in your browser.
+The app saves settings in the current user's profile. On the first run it can reuse settings from Disc to MKV.
+
+## Disc keys
+
+The [AACS key database guide for Blu-ray and UHD discs](docs/keys/README.md) covers selecting a local [KEYDB.cfg](docs/keys/README.md#2-select-the-file) on Windows or Linux and [troubleshooting missing keys](docs/keys/README.md#troubleshooting). MKVCraft stores the file location locally. The optional update check compares dates without installing a database or sending disc identifiers.
+
+External reference · [FindVUK Online Database](https://fvonline-db.bplaced.net/)
 
 ## Output and preferences
 
@@ -97,13 +103,15 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-The table uses local 0.4.1 package names. For a published release use the actual version from its manifest. Use the package for your distribution on an x86-64 desktop with glibc 2.35 or newer. Use a working graphics driver (Vulkan recommended), a desktop portal for file dialogs and normal user access to the disc. The packages are unsigned. Verify the checksum with the copy supplied by the distributor and use your system package manager. You can also run the matching command from the download directory.
+Download one [MKVCraft 0.4.1 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.1) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
 
-| Distribution | Installation |
-| --- | --- |
-| Ubuntu | `sudo apt install ./mkvcraft_0.4.1-1_amd64.deb` |
-| Fedora | `sudo dnf install ./mkvcraft-0.4.1-1.x86_64.rpm` |
-| CachyOS | `sudo pacman -U ./mkvcraft-0.4.1-1-x86_64.pkg.tar.zst` |
+| Distribution | Download | Install from the download directory |
+| --- | --- | --- |
+| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft_0.4.1-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.1-1_amd64.deb` |
+| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft-0.4.1-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.1-1.x86_64.rpm` |
+| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/mkvcraft-0.4.1-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.1-1-x86_64.pkg.tar.zst` |
+
+The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.1/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
