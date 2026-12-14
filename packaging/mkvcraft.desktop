@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=MKVCraft
+GenericName=Blu-ray Backup
+Comment=Back up discs and save selected titles as MKV files
+Exec=mkvcraft
+TryExec=mkvcraft
+Icon=mkvcraft
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=Blu-ray;MKV;Backup;Disc;UHD;
+StartupNotify=false

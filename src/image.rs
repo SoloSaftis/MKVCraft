@@ -29,6 +29,10 @@ struct Raw {
 
 /// Whether a path names a drive itself (`\\.\D:`) instead of a file or folder.
 pub fn is_device_path(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    if path.to_str().is_some_and(crate::linux_drive::optical_name) {
+        return true;
+    }
     path.to_string_lossy().starts_with(r"\\.\")
 }
 
@@ -245,7 +249,15 @@ fn device_length(file: &File) -> Option<u64> {
         }
         None
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut length = 0u64;
+        // SAFETY: BLKGETSIZE64 writes one u64 to the supplied aligned location.
+        let result = unsafe { libc::ioctl(file.as_raw_fd(), 0x80081272, &mut length) };
+        (result == 0 && length != 0).then_some(length)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = file;
         None

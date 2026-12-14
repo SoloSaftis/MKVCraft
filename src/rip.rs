@@ -749,7 +749,22 @@ pub fn free_space(path: &Path) -> Option<u64> {
             None
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = path.ancestors().find(|p| p.exists())?;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: both buffers remain valid and the structure is read only after success.
+        let stats = unsafe {
+            if libc::statvfs(name.as_ptr(), stats.as_mut_ptr()) != 0 {
+                return None;
+            }
+            stats.assume_init()
+        };
+        u64::try_from(u128::from(stats.f_bavail) * u128::from(stats.f_frsize)).ok()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = path;
         None

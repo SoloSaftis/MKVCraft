@@ -71,6 +71,7 @@ impl ProtectionStatement {
 /// list of features (the answer to "get configuration": an 8-byte head, then features, each a
 /// 4-byte head - number, flags, length - followed by its data). Bounds-checked throughout: a
 /// short or odd answer just leaves the facts empty.
+#[cfg(any(windows, test))]
 pub fn read_features(answer: &[u8], info: &mut DriveInfo) {
     let mut at = 8usize;
     let mut guard = 0;
@@ -161,6 +162,7 @@ pub enum Media {
 
 impl Media {
     /// From the "current profile" number of the drive (the standard list for disc drives).
+    #[cfg(windows)]
     pub fn from_profile(profile: u16) -> (Media, &'static str) {
         match profile {
             0x0008 => (Media::Cd, "CD-ROM"),
@@ -230,7 +232,7 @@ impl Drive {
         // What the drive calls the disc says nothing sure about what is on it (a virtual drive
         // calls every image a DVD), so nothing is ruled out here; opening the disc tells.
         if !self.has_disc {
-            s.push_str(" — Windows cannot show its files; it will be read directly");
+            s.push_str(" — not mounted, reading directly");
         }
         s
     }
@@ -522,7 +524,11 @@ pub fn optical_drives() -> Vec<Drive> {
         }
         out
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_drive::drives()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Vec::new()
     }
@@ -622,6 +628,24 @@ pub fn open_path(path: &Path) -> Result<Source, String> {
 
 /// As `open_path`, and says in the log when it has to wait for a drive or read a disc directly.
 pub fn open_path_logged(path: &Path, log: &mut dyn FnMut(String)) -> Result<Source, String> {
+    #[cfg(target_os = "linux")]
+    if let Some(device) = path
+        .to_str()
+        .filter(|s| crate::linux_drive::optical_name(s))
+    {
+        let drive = optical_drives()
+            .into_iter()
+            .find(|d| d.letter == device)
+            .ok_or("Optical drive disconnected.")?;
+        if let Some(dir) = crate::linux_drive::mounted(device) {
+            if dir.join("BDMV").is_dir() && std::fs::read_dir(&dir).is_ok() {
+                return Ok(Source::Disc(Arc::new(OsFs::new(&dir, drive.label))));
+            }
+        }
+        log(format!("Reading the UDF disc directly from {device}."));
+        return UdfFs::open(path).map(|fs|Source::Disc(Arc::new(fs)))
+            .map_err(|e|format!("Cannot read {device}. Check disc access in your file manager or open the mounted folder. {e}"));
+    }
     if let Some(letter) = drive_letter_of(path) {
         let direct_only = crate::image::is_device_path(path);
         if direct_only || optical_drives().iter().any(|d| d.letter == letter) {
@@ -830,7 +854,11 @@ pub fn close_tray(letter: &str) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_drive::tray(letter, true)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err(format!(
             "Closing the tray of drive {letter} is only available on Windows."
@@ -939,7 +967,11 @@ pub fn eject(letter: &str) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_drive::tray(letter, false)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err(format!(
             "Ejecting drive {letter} is only available on Windows."

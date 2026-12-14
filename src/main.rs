@@ -13,6 +13,8 @@ mod drive_tools;
 mod firmware;
 mod image;
 mod lang;
+#[cfg(any(target_os = "linux", test))]
+mod linux_drive;
 mod look;
 mod mkv;
 #[cfg(feature = "mmbd")]
@@ -144,7 +146,7 @@ fn command_line(args: &[String]) -> Option<i32> {
                         .unwrap_or_else(|| "none stated".into())
                 );
                 println!(
-                    "  disc: {} | files shown by Windows: {} | file system: {:?} | label: {:?}",
+                    "  disc: {} | files mounted: {} | file system: {:?} | label: {:?}",
                     d.media_text(),
                     d.has_disc,
                     d.file_system,

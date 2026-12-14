@@ -31,6 +31,15 @@ pub fn folder() -> PathBuf {
             return dir.join("firmware");
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("MKVCraft/firmware")
+    }
+    #[cfg(not(target_os = "linux"))]
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -273,6 +282,12 @@ fn parse_info(text: &str) -> Result<Libre> {
     Ok(report)
 }
 pub fn libre(d: &Drive) -> Result<Libre> {
+    if !cfg!(windows) {
+        return Err(
+            "LibreDrive status requires the verified Windows helper. You can still open the disc."
+                .into(),
+        );
+    }
     let exe = Path::new(r"C:\Program Files (x86)\MakeMKV\sdftool64.exe");
     let _lock = pin(exe, SDF_SHA, MAX).map_err(|_| {
         "The installed drive information tool is missing or its version is unverified."

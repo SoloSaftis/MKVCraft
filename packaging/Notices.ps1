@@ -2,14 +2,17 @@
 # Collect the upstream legal files from the exact Windows dependency graph.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
-$graph = cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json -Depth 40
-if ($LASTEXITCODE) { throw 'Fetch locked dependencies before collecting notices.' }
+$packages = foreach ($target in @('x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu')) {
+    $graph = cargo metadata --locked --offline --format-version 1 --filter-platform $target | ConvertFrom-Json -Depth 40
+    if ($LASTEXITCODE) { throw "Fetch locked dependencies for $target before collecting notices." }
+    $graph.packages
+}
 $licenses = [ordered]@{}
 $document = [Text.StringBuilder]::new()
-[void]$document.AppendLine('MKVCraft third-party notices for Windows x64')
+[void]$document.AppendLine('MKVCraft third-party notices for Windows and Linux x64')
 [void]$document.AppendLine('Dependency inventory, including build dependencies. Upstream license choices are shown as declared.')
 [void]$document.AppendLine('Firmware catalogue metadata comes from freemkv/marketing at c02e8419874a7dd7061e31745d0fbaa097d636b6. No firmware images are distributed.')
-foreach ($p in ($graph.packages | Where-Object source | Sort-Object name,version)) {
+foreach ($p in ($packages | Where-Object source | Sort-Object name,version -Unique)) {
     $base = Split-Path $p.manifest_path
     $files = @(Get-ChildItem -LiteralPath $base -File | Where-Object Name -Match '^(license|licence|notice|copying|copyright)([-_.]|$)' | Sort-Object Name)
     if ($p.name -eq 'epaint_default_fonts') {

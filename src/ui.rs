@@ -405,7 +405,7 @@ impl App {
                     let found = self
                         .drives
                         .iter()
-                        .position(|d| letter_of(&d.letter) == Some(want));
+                        .position(|d| letter_of(&d.letter).as_ref() == Some(&want));
                     if let Some(i) = found {
                         if i != self.drive_index {
                             self.drive_index = i;
@@ -423,7 +423,10 @@ impl App {
                     let from = disc.fs.describe();
                     self.drives
                         .iter()
-                        .find(|d| on_drive(&from, &d.letter) && !d.disc_present())
+                        .find(|d| {
+                            (on_drive(&from, &d.letter) || on_drive(&self.source_text, &d.letter))
+                                && !d.disc_present()
+                        })
                         .map(|d| d.letter.clone())
                 });
                 if let Some(letter) = gone {
@@ -787,7 +790,7 @@ impl App {
             None => "not stated by this drive".to_string(),
         };
         let rows: Vec<(&str, String)> = vec![
-            ("Drive letter", d.letter.clone()),
+            ("Drive", d.letter.clone()),
             ("Manufacturer", empty(&d.info.maker)),
             ("Model", empty(&d.info.model)),
             ("Firmware", empty(&d.info.firmware)),
@@ -932,7 +935,10 @@ impl App {
                     let from_this_drive = self
                         .disc
                         .as_ref()
-                        .map(|disc| on_drive(&disc.fs.describe(), &letter))
+                        .map(|disc| {
+                            on_drive(&disc.fs.describe(), &letter)
+                                || on_drive(&self.source_text, &letter)
+                        })
                         .unwrap_or(false);
                     if from_this_drive {
                         self.disc = None;
@@ -2333,16 +2339,26 @@ impl App {
 }
 
 /// The single letter that names a drive, whether it is stored as "E", "E:" or "\\.\E:".
+#[cfg(not(target_os = "linux"))]
 fn letter_of(text: &str) -> Option<char> {
     text.chars()
         .find(|c| c.is_ascii_alphabetic())
         .map(|c| c.to_ascii_uppercase())
 }
 
+#[cfg(target_os = "linux")]
+fn letter_of(text: &str) -> Option<&str> {
+    crate::linux_drive::optical_name(text).then_some(text)
+}
+
 /// Whether a source description (`D:\` or `\\.\D:`) is the disc in the drive with this letter.
 fn on_drive(described: &str, letter: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::linux_drive::optical_name(letter) {
+        return described == letter;
+    }
     let d = described.strip_prefix(r"\\.\").unwrap_or(described);
-    d.len() <= 3 && d.len() >= 2 && d[..2].eq_ignore_ascii_case(letter)
+    d.len() <= 3 && d.get(..2).is_some_and(|v| v.eq_ignore_ascii_case(letter))
 }
 
 /// Escape closes a dialog, unless it is meant for a list that is open inside it.

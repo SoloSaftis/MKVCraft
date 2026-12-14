@@ -237,7 +237,7 @@ impl Tools {
                 });
                 ui.small("Only public packages with matching checksums are saved. If verification is required, use the publisher’s finder.");
                 ui.separator();
-                ui.label(look::heading("Check and flash",14.).color(p.strong));
+                ui.label(look::heading(if cfg!(windows){"Check and flash"}else{"Check a firmware file"},14.).color(p.strong));
                 ui.colored_label(p.warn,"Flashing can disable LibreDrive or permanently damage the drive. Skip it if your discs already read correctly.");
                 ui.horizontal_wrapped(|ui|{
                     if ui.button("Choose firmware…").clicked(){
@@ -251,6 +251,11 @@ impl Tools {
                     }
                     ui.label(file_label(&self.input));
                 });
+                if !cfg!(all(windows,target_arch="x86_64")){
+                    if !self.result.is_empty(){ui.label(&self.result);}
+                    ui.small("Linux supports file identification and offline tests. Writing firmware requires the verified Windows helper.");
+                    return;
+                }
                 ui.horizontal_wrapped(|ui|{
                     if ui.button("Choose tool ZIP…").clicked(){
                         if let Some(path)=rfd::FileDialog::new().add_filter("Portable ZIP",&["zip"]).pick_file(){self.reset();self.archive=Some(path);}

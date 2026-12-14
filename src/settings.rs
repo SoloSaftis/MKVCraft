@@ -191,15 +191,21 @@ impl Settings {
         if self.name_template.trim().is_empty() {
             self.name_template = DEFAULT_NAME_TEMPLATE.into();
         }
-        // A drive is named by its letter alone; anything longer is a stale or hand-edited line.
-        let letter: String = self
-            .drive_letter
-            .trim()
-            .chars()
-            .filter(|c| c.is_ascii_alphabetic())
-            .take(1)
-            .collect();
-        self.drive_letter = letter.to_ascii_uppercase();
+        #[cfg(target_os = "linux")]
+        if !crate::linux_drive::optical_name(&self.drive_letter) {
+            self.drive_letter.clear();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let letter: String = self
+                .drive_letter
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .take(1)
+                .collect();
+            self.drive_letter = letter.to_ascii_uppercase();
+        }
         for f in [
             &mut self.drive_maker,
             &mut self.drive_model,
@@ -319,7 +325,12 @@ mod tests {
             destination_type: DestinationType::Custom,
             destination_dir: "D:\\Rips".into(),
             theme: ThemeChoice::Dark,
-            drive_letter: "E".into(),
+            drive_letter: if cfg!(target_os = "linux") {
+                "/dev/sr0"
+            } else {
+                "E"
+            }
+            .into(),
             drive_maker: "HL-DT-ST".into(),
             drive_model: "BD-RE BH16NS48".into(),
             drive_firmware: "MK0M1204".into(),
@@ -339,7 +350,10 @@ mod tests {
         // The remembered drive is a letter, not a sentence.
         let mut junk = Settings::default();
         junk.apply_text("drive_letter = 12bd\n\ndrive_model = \u{7}Model\nkeys_path =   \n");
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(junk.drive_letter, "B");
+        #[cfg(target_os = "linux")]
+        assert!(junk.drive_letter.is_empty());
         assert_eq!(junk.drive_model, "Model");
         assert_eq!(junk.keys_path, "");
     }
