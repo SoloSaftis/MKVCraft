@@ -146,9 +146,20 @@ pub fn drives() -> Vec<Drive> {
 }
 
 #[cfg(target_os = "linux")]
+pub fn matches_device(device: &str, meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if !optical_name(device) || !meta.file_type().is_block_device() {
+        return false;
+    }
+    let sys = Path::new("/sys/class/block").join(&device[5..]);
+    let id = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
+    id == text(sys.join("dev"), 32) && text(sys.join("device/type"), 32) == "5"
+}
+
+#[cfg(target_os = "linux")]
 pub fn benchmark_device(device: &str) -> std::io::Result<(std::fs::File, u64, Option<u32>)> {
     use std::io::ErrorKind;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     if !optical_name(device) {
         return Err(ErrorKind::InvalidInput.into());
     }
@@ -157,12 +168,7 @@ pub fn benchmark_device(device: &str) -> std::io::Result<(std::fs::File, u64, Op
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(device)?;
-    let meta = file.metadata()?;
-    let id = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
-    if !meta.file_type().is_block_device()
-        || id != text(sys.join("dev"), 32)
-        || text(sys.join("device/type"), 32) != "5"
-    {
+    if !matches_device(device, &file.metadata()?) {
         return Err(ErrorKind::InvalidInput.into());
     }
     let size = text(sys.join("size"), 32)

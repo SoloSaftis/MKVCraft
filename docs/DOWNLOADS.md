@@ -44,6 +44,7 @@ An unprotected video file requires no drive update, AI account, key database or 
 
 | Task | Source | How to use it |
 | --- | --- | --- |
+| Read a Linux LibreDrive report in local 0.4.3 builds | [Native MakeMKV on Linux](https://forum.makemkv.com/forum/viewtopic.php?f=3&t=224) | Install the original x86-64 2.1.0 executable and libraries separately. Follow the [live verification steps](LINUX.md#live-libredrive-verification). |
 | Read a Windows LibreDrive report | [MakeMKV](https://www.makemkv.com/download/) | Install the Windows edition from the publisher. MKVCraft checks the installed sdftool64.exe in the standard location against a pinned hash. An absent or different version leaves the report unavailable. |
 | Check drive support | [MakeMKV SDF guidance](https://forum.makemkv.com/forum/viewtopic.php?f=19&t=39869) and [supported revisions](https://forum.makemkv.com/forum/viewtopic.php?p=79712#p79712) | Let MakeMKV update its drive data. A working drive needs no firmware change. LibreDrive alone does not establish UHD capability. |
 | [Disc keys](keys/README.md) | Your own authorized [KEYDB.cfg file or folder](keys/README.md#2-select-the-file) | Set the path in **Disc keys**. The optional update check compares the published FindVUK date. No keys are supplied. See [database troubleshooting](keys/README.md#troubleshooting). |

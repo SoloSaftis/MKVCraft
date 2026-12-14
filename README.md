@@ -115,7 +115,7 @@ The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
-Linux includes native DriveCraft file checks and the SG_IO backend. Live LibreDrive reporting requires the verified Windows diagnostic. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
+Linux includes native DriveCraft file checks and the SG_IO backend. The local 0.4.3 build adds [live LibreDrive reporting on Linux](docs/LINUX.md#live-libredrive-verification) with a separately installed native MakeMKV 2.1.0 diagnostic. The published 0.4.2 Linux release uses catalogue checks only. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
 
 ## Firmware
 

@@ -20,6 +20,8 @@ mod image;
 mod lang;
 #[cfg(any(target_os = "linux", test))]
 mod linux_drive;
+#[cfg(target_os = "linux")]
+mod linux_libre;
 mod look;
 mod mcp;
 mod mcp_access;
@@ -99,6 +101,24 @@ fn command_line(args: &[String]) -> Option<i32> {
             }
         });
     }
+    #[cfg(target_os = "linux")]
+    if args.first().is_some_and(|s| s == "--check-libredrive") {
+        if args.len() != 1 {
+            return Some(2);
+        }
+        return Some(match linux_libre::check_helper() {
+            Ok(()) => {
+                println!(
+                    "Verified MakeMKV 2.1.0 and loaded the Linux diagnostic. No drive was queried."
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
     // Dispatch before settings or hardware discovery. There is no device argument.
     if args.first().is_some_and(|s| s == "--firmware-self-test") {
         if args.len() != 1 {
@@ -129,7 +149,11 @@ fn command_line(args: &[String]) -> Option<i32> {
         // opens a drive.
         Some("--drive-info") => {
             let mut found = false;
-            for d in source::optical_drives() {
+            let drives = source::optical_drives();
+            if drives.is_empty() {
+                eprintln!("No optical drive detected. Check the connection and device access.");
+            }
+            for d in drives {
                 println!("{} {}", d.letter, d.info.name());
                 match firmware::libre(&d) {
                     Ok(info) => {

@@ -24,7 +24,7 @@ class SetupTest(unittest.TestCase):
         folder = base / "MKVCraft/installers/Linux"
         folder.mkdir(parents=True)
         self.manifest = folder / "SHA256SUMS"
-        self.deb = folder / "mkvcraft_0.4.2-1_amd64.deb"
+        self.deb = folder / "mkvcraft_0.4.3-1_amd64.deb"
         for target in (self.manifest, self.deb):
             shutil.copyfile(ROOT / "installers/Linux" / target.name, target)
 
@@ -53,7 +53,7 @@ class SetupTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("rpm"), "rpm is unavailable")
     def test_rpm_header_and_payload_sha256(self):
-        rpm = ROOT / "installers/Linux/mkvcraft-0.4.2-1.x86_64.rpm"
+        rpm = ROOT / "installers/Linux/mkvcraft-0.4.3-1.x86_64.rpm"
         if not rpm.is_file():
             self.skipTest("No RPM in this DEB-only transfer")
         result = subprocess.run(["rpm", "-Kv", rpm], timeout=30, capture_output=True,
@@ -63,6 +63,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn("Payload SHA256 digest: OK", result.stdout)
 
     def test_requires_explicit_version(self):
+        self.setup_app("--edition", "public", "--v042", error="0.4.2")
         self.setup_app("--edition", "public", "--v041", error="0.4.1")
         self.setup_app("--edition", "public", "--previous", error="0.4.0")
         self.setup_app("--edition", "public", "--legacy", error="0.3.0")

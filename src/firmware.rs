@@ -16,6 +16,7 @@ use std::{
 
 const FIND: &str = "https://freemkv.org/firmware/find/";
 pub const PERSONAL: bool = false;
+#[cfg(not(target_os = "linux"))]
 const SDF_SHA: &str = "2d00c35334f203164562bdb1c1f9d1776431ca2b64a0c5c73f1610e3b91ccf63";
 const MAX: u64 = 16 << 20;
 pub static DEVICE: Mutex<()> = Mutex::new(());
@@ -308,6 +309,7 @@ pub fn sync(dest: &Path, stop: &AtomicBool, progress: impl Fn(usize, usize)) -> 
     ))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn command(exe: &Path) -> Command {
     let mut c = Command::new(exe);
     c.current_dir(exe.parent().unwrap()).stdin(Stdio::null());
@@ -318,7 +320,7 @@ fn command(exe: &Path) -> Command {
     }
     c
 }
-fn read_command(mut c: Command, seconds: u64) -> Result<String> {
+pub(crate) fn read_command(mut c: Command, seconds: u64) -> Result<String> {
     let mut child = c
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -367,7 +369,7 @@ pub const LABELS: [&str; 8] = [
     "BD raw metadata read",
     "Unrestricted read speed",
 ];
-fn parse_info(text: &str) -> Result<Libre> {
+pub(crate) fn parse_info(text: &str) -> Result<Libre> {
     let section = text
         .split("Embedded Info Strings:")
         .skip(1)
@@ -396,6 +398,10 @@ fn parse_info(text: &str) -> Result<Libre> {
     }
     Ok(report)
 }
+#[cfg(target_os = "linux")]
+pub use crate::linux_libre::libre;
+
+#[cfg(not(target_os = "linux"))]
 pub fn libre(d: &Drive) -> Result<Libre> {
     if !cfg!(windows) {
         return Err(
@@ -748,6 +754,10 @@ pub fn check_file(path: &Path) -> Result<Image> {
 /// Choose the smallest reviewed forward revision. Never break a tie by filename.
 pub fn automatic_target(drive: &Drive, report: &Libre) -> Result<Image> {
     change_needed(drive, report)?;
+    #[cfg(target_os = "linux")]
+    if crate::linux_drive::optical_name(&drive.letter) {
+        return Err("Linux live verification is read-only. Keep the installed firmware.".into());
+    }
     let mut matches: Vec<_> = catalog()
         .filter(|i| compatible(drive, *i, report).is_ok())
         .collect();
