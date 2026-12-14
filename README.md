@@ -2,7 +2,11 @@
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
+![MKVCraft in dark mode showing a 1080p video and English and Norwegian audio tracks](docs/screenshots/titles.png)
+
 ## Getting started
+
+To run the app from this checkout, follow the [development instructions](#development) and run `cargo run --locked`. If you already have a package, use the installation instructions below.
 
 1. On Linux, follow the instructions below. On Windows, choose the current-user installer for a personal installation, the all-users installer for a shared PC, or extract the portable ZIP. Use one option at a time.
 2. Open the disc. Check the drive information and scan results. For protected media, use **Disc keys** to choose your own authorized database. No keys are included. Unprotected media works without a database.
@@ -10,6 +14,14 @@ MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and sav
 4. Check the saved files before storing the original. Try a sample and verify playback on the intended player.
 
 The app saves settings in the current user's profile. On the first run it can reuse settings from Disc to MKV. The database path is stored locally. The update button checks a publication date and does not install a database or send disc identifiers. Opening the external website uses your browser.
+
+## Output and preferences
+
+In **Settings → Video**, choose the default output folder and the minimum title length. Lower the limit before opening a disc if you want to keep short extras.
+
+![Light theme showing the destination options and the minimum title length](docs/screenshots/settings.png)
+
+The screenshots use a synthetic video with two audio tracks. When two selected titles would have the same filename, MKVCraft adds a suffix. The desktop app asks before replacing existing files. The command-line save operation refuses to overwrite them.
 
 ## Linux installation
 
@@ -45,6 +57,8 @@ cargo test --locked
 
 The diagnostic returns zero on success and refuses extra arguments. Ordinary tests exclude the optional physical-disc export. That test needs DISC2MKV_TEST_DISC and optionally MKVCRAFT_TEST_KEYS set locally. Keep test media and databases out of Git.
 
+The optional **mmbd** feature enables a diagnostic that checks standard installation directories for candidate library exports. It does not call a disc API or provide a fallback for opening discs.
+
 ### Linux development
 
 Use current stable Rust, a C compiler and the usual X11 and Wayland development packages. Run `cargo test --locked`, then `cargo build --release --locked`. Run `target/release/MKVCraft --firmware-self-test` for the offline checks. For x86-64 packages run `python3 packaging/linux.py` with Python 3.11+ and libzstd installed. This packages the release binary without downloading additional components. The Linux output and SHA-256 checksums are under **installers/Linux**.
@@ -53,4 +67,4 @@ Use current stable Rust, a C compiler and the usual X11 and Wayland development 
 
 With PowerShell 7 on Windows x64, run `./packaging/Windows.ps1`. This builds the release executable, runs the offline checks, creates two MSI packages and a portable ZIP, and checks their embedded bytes before writing SHA-256 checksums. Outputs are unsigned. Test installation, upgrade and removal on a clean Windows machine before distributing a release. Run `./packaging/Notices.ps1` after dependency changes to refresh the Windows and Linux dependency notices. The portable version uses the same user settings as the installed version.
 
-Do not submit keys, discs, drive serial numbers, firmware dumps, logs or local settings in contributions or bug reports. Use only media and files you are authorized to use. MKVCraft is independent of drive manufacturers and external tool providers.
+New public file types and directories need an explicit entry in `.gitignore`. Review staged changes before committing. Do not submit keys, discs, drive serial numbers, firmware dumps, logs or local settings in contributions or bug reports. Use only media and files you are authorized to use. MKVCraft is independent of drive manufacturers and external tool providers.
