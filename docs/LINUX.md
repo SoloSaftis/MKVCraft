@@ -1,0 +1,92 @@
+# Set up MKVCraft on a Linux PC
+
+**For educational purposes only.** This guide covers public 0.3.0 and Personal 0.3.1. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux has no live LibreDrive helper or firmware write support.
+
+## Paste this into Codex
+
+Open the **parent directory** containing the two folders on the destination PC.
+
+> Set up both MKVCraft editions for my Linux desktop account. Read MKVCraft/AGENTS.md, MKVCraft/docs/LINUX.md and MKVCraft-internal/AGENTS.md and HANDOVER.md. Use the transferred local packages. Verify their provenance and checksums, check the full library if present, then run the per-user setup. Verify both launchers, offline diagnostics, the Personal inventory and a test export using an authorized sample if available. Check desktop and drive permissions without modifying the drive. Report what passed and any missing dependencies. Preserve existing files. Do not inspect History, upload private data, change firmware, set credentials or publish anything.
+
+## What to copy
+
+Close the applications and finish builds before copying. Keep the two folders side by side with their original spelling. Use a trusted encrypted transfer and a private destination owned by your Linux account. Windows access restrictions may be lost. A Git clone or a tool that skips ignored files omits the installers and private data.
+
+```text
+your-folder/
+├── MKVCraft/
+│   ├── AGENTS.md
+│   ├── docs/
+│   ├── packaging/setup_linux.py
+│   └── installers/Linux/
+│       ├── mkvcraft_0.3.0-1_amd64.deb
+│       └── SHA256SUMS
+└── MKVCraft-internal/
+    ├── AGENTS.md
+    ├── HANDOVER.md
+    └── Local/
+        ├── My Versions/Linux/
+        │   ├── mkvcraft-personal_0.3.1-1_amd64.deb
+        │   └── SHA256SUMS
+        ├── Development/              (for rebuilding Personal)
+        └── Firmware/                 (for rebuilding or verifying the archive)
+            └── Library.json
+```
+
+Copying both whole folders works. For a smaller transfer include the files shown above, keeping the two DEBs and both manifests. The installed Personal app can search its embedded index offline without the raw archive. For maintenance copy the source trees and all of `Development` and `Firmware`. Leave sensitive history, credentials, Windows tools and generated build caches behind when possible. Git metadata is optional for installation. Treat any copied Git configuration and hooks as executable content and review before use.
+
+## Check and install
+
+Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu the basic packages are `python3 binutils`. On Fedora or Arch use `python3 binutils` or `python binutils` respectively. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
+
+1. Compare package hashes against trusted originals. The public [v0.3.0 assets](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.3.0) list the public hashes. Use your separate backup or internal handover for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
+2. From the parent folder run the following commands in order. Stop on any failure.
+
+```sh
+cd MKVCraft
+uname -m
+getconf GNU_LIBC_VERSION
+python3 --version
+command -v ar
+python3 packaging/setup_linux.py --check
+python3 packaging/setup_linux.py --install
+```
+
+For a full transfer add `--verify-library` to the check command. This hashes every indexed file against `Library.json`. A mismatch means stop and recover the affected files from a trusted backup. Do not regenerate checksums to silence the error.
+
+The [setup script](../packaging/setup_linux.py) reads the fixed DEB payloads on compatible distributions, checks SHA-256 and runs offline diagnostics before installation. No package scripts run. Files go under `~/.local`, without sudo. An identical re-run leaves installed files alone. A conflicting file stops installation. Use one installation method per edition. For system packages follow the [distribution guide](../README.md#linux-installation) with the matching package name.
+
+## Verify on this PC
+
+```sh
+"$HOME/.local/bin/mkvcraft" --firmware-self-test
+"$HOME/.local/bin/mkvcraft-personal" --firmware-self-test
+"$HOME/.local/bin/mkvcraft-personal" --firmware-search
+```
+
+- Expect 19 simulated checks per edition. Personal should report 849 records in 15 manufacturer groups and 58 reviewed packages. In **Firmware**, use **My drive** or search by manufacturer or model. A file hash can identify a blocked archive item. Never change a working drive on the basis of a match.
+- Open **MKVCraft** and **MKVCraft Personal** from the menu, one at a time. If the menu needs refreshing, launch the absolute paths above without arguments. The installer does not edit your shell profile. On a custom XDG desktop, check that `~/.local/share/applications` is searched. Use `desktop-file-validate` from desktop-file-utils for launcher errors.
+- Confirm the file chooser opens. Export a short authorized video to an empty folder and verify playback and selected tracks. For a missing drive check `lsblk`, the enclosure and permissions on `/dev/sr*`. Try a mounted folder. Do not use root or grant everyone write access to a device.
+- Both editions can share `~/.config/MKVCraft/settings.conf` (or the XDG configuration directory). Choose valid Linux output and database paths. Restore only authorized data separately. Set up [optional chat and MCP](DOWNLOADS.md#optional-components) locally. Use separate client names with absolute executable paths and `--mcp`. Begin without optional grants. Personal adds the read-only `firmware_database` tool. Model queries need no file grant.
+
+## If you have only GitHub
+
+For public setup, download the exact public DEB and `SHA256SUMS.txt` from v0.3.0 into `installers/Linux`. Save a copy of the manifest there as `SHA256SUMS`. Use `--edition public` with both setup commands. Alternatively [build from source](MAINTENANCE.md). Use `--edition personal` for a Personal-only transfer.
+
+Neither repository supplies the personal executable, private source, firmware, keys or accounts. To reproduce Personal you must supply your own authorized materials and implementation or restore the private backup. See [edition requirements and rebuild instructions](MAINTENANCE.md#personal-edition). Never label a public binary as Personal to pass a missing-file check.
+
+## Recovery
+
+For a checksum failure, missing file, unexpected architecture, unsupported glibc or failed self-test, keep the prior working version. Verify the source and copy again. A non-executable home, symlinked installation directories or separate filesystems that prevent hard links may require the native package manager. Do not weaken permissions on the whole home directory.
+
+For a per-user upgrade or removal, close both apps and MCP clients. Back up the settings and the exact files below for the chosen name (`mkvcraft` or `mkvcraft-personal`). Move only files you verified belong to that installation to a private backup outside the launcher search path. Leave unrelated files in place. Install the new set or restore the previous set and test again. Use the original package manager for a system install.
+
+```text
+~/.local/bin/NAME
+~/.local/share/applications/NAME.desktop
+~/.local/share/icons/hicolor/256x256/apps/NAME.png
+~/.local/share/icons/hicolor/scalable/apps/NAME.svg
+~/.local/share/doc/NAME/README.md
+~/.local/share/licenses/NAME/THIRD-PARTY.txt
+~/.local/share/licenses/NAME/catalog.txt
+```

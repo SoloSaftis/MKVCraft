@@ -4,6 +4,12 @@
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
+**For educational purposes only.** Use only media and software you are authorized to use.
+
+- [Downloads and first run](docs/DOWNLOADS.md) covers the app and optional tools.
+- [Linux setup for both editions](docs/LINUX.md) includes a prompt for Codex and instructions for a local Personal build.
+- [Maintainer handover](docs/MAINTENANCE.md) and [project rules](AGENTS.md) cover changes, testing and releases.
+
 ![MKVCraft in dark mode showing a 1080p video and English and Norwegian audio tracks](docs/screenshots/titles.png)
 
 ## Getting started
@@ -79,7 +85,7 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-Use the package for your distribution on an x86-64 desktop with glibc 2.35 or newer. You need a working Vulkan driver, a desktop portal for file dialogs and access to the disc. The packages are unsigned. Verify the checksum with the copy supplied by the distributor and use your system package manager. You can also run the matching command from the download directory.
+Use the package for your distribution on an x86-64 desktop with glibc 2.35 or newer. Use a working graphics driver (Vulkan recommended), a desktop portal for file dialogs and normal user access to the disc. The packages are unsigned. Verify the checksum with the copy supplied by the distributor and use your system package manager. You can also run the matching command from the download directory.
 
 | Distribution | Installation |
 | --- | --- |
@@ -89,7 +95,7 @@ Use the package for your distribution on an x86-64 desktop with glibc 2.35 or ne
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
-Linux supports offline firmware tests and identifying local files over MCP. The verified flashing and LibreDrive reporting utilities require Windows. The Linux packages have been assembled and inspected on a Windows host. Installation, the Linux desktop and physical drive operation need testing on the target systems.
+Linux supports offline firmware tests and identifying local files over MCP. The verified flashing and LibreDrive reporting utilities require Windows. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
 
 ## Firmware
 

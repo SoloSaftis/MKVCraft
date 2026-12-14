@@ -7,6 +7,7 @@
 !/build.rs
 !/Cargo.lock
 !/README.md
+!/AGENTS.md
 !/THIRD-PARTY.txt
 
 !/src/
@@ -21,6 +22,7 @@
 !/tests/
 /tests/*
 !/tests/mcp.rs
+!/tests/setup_linux.py
 
 !/packaging/
 /packaging/*
@@ -28,6 +30,7 @@
 !/packaging/craft-anything-MIT.txt
 !/packaging/Windows.ps1
 !/packaging/linux.py
+!/packaging/setup_linux.py
 !/packaging/mkvcraft.desktop
 !/packaging/mkvcraft.svg
 !/packaging/mkvcraft.ico
@@ -35,6 +38,9 @@
 
 !/docs/
 /docs/*
+!/docs/DOWNLOADS.md
+!/docs/LINUX.md
+!/docs/MAINTENANCE.md
 !/docs/screenshots/
 /docs/screenshots/*
 !/docs/screenshots/titles.png
