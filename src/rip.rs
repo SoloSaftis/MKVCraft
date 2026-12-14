@@ -50,6 +50,8 @@ pub struct RipOptions {
     pub retry_count: u32,
     /// Read buffer in bytes; 0 picks the default.
     pub buffer_bytes: usize,
+    /// Only the exact output paths approved in this save dialog may be replaced.
+    pub replace: Vec<PathBuf>,
 }
 
 impl Default for RipOptions {
@@ -57,6 +59,7 @@ impl Default for RipOptions {
         Self {
             retry_count: 5,
             buffer_bytes: 0,
+            replace: Vec::new(),
         }
     }
 }
@@ -296,6 +299,12 @@ pub fn save_title(
     log: &mut dyn FnMut(String),
     progress: &mut dyn FnMut(f32),
 ) -> Result<TitleReport, String> {
+    if !opts.replace.iter().any(|p| p == out_path) && out_path.exists() {
+        return Err(format!(
+            "{} already exists. Choose a different destination.",
+            out_path.display()
+        ));
+    }
     let fs = disc.fs.as_ref();
     let first = title.items.first().ok_or("The title has no parts.")?;
     if disc.protection.locked
@@ -397,34 +406,31 @@ pub fn save_title(
         })
         .collect();
 
-    let partial = PathBuf::from(format!("{}.partial", out_path.display()));
-    if let Some(dir) = out_path.parent() {
-        fs::create_dir_all(dir)
-            .map_err(|e| format!("Cannot create the folder {}: {e}", dir.display()))?;
-    }
-    let file = fs::File::create_new(&partial)
-        .map_err(|e| format!("Cannot create {}: {e}", partial.display()))?;
-    let result = write_title(
+    let dir = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Cannot create the folder {}: {e}", dir.display()))?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".mkvcraft-")
+        .suffix(".partial")
+        .tempfile_in(dir)
+        .map_err(|e| format!("Cannot create a temporary file in {}: {e}", dir.display()))?;
+    write_title(
         fs,
         disc.cover.as_deref(),
         title,
         &mut tracks,
         &mkv_tracks,
         &chapter_list,
-        BufWriter::with_capacity(1 << 20, file),
+        BufWriter::with_capacity(1 << 20, &mut file),
         opts,
         cancel,
         log,
         progress,
         &mut report,
-    );
-    match result {
-        Ok(()) => {}
-        Err(e) => {
-            let _ = fs::remove_file(&partial);
-            return Err(e);
-        }
-    }
+    )?;
     // A file with no frames would pass the structural read-back check (zero blocks on both
     // sides), so refuse it here rather than leave an empty title behind.
     if report.summary.blocks == 0
@@ -432,34 +438,44 @@ pub fn save_title(
             .iter()
             .any(|t| t.kind == Kind::Video && t.report.frames == 0)
     {
-        let _ = fs::remove_file(&partial);
         return Err("No video or sound could be read for this title, so nothing was saved.".into());
     }
     report.tracks = tracks.into_iter().map(|t| t.report).collect();
 
     // Read the finished file back before trusting it.
-    let check = fs::File::open(&partial).and_then(mkv::verify);
+    let check = file.reopen().and_then(mkv::verify);
     match check {
         Ok(found) if found == report.summary => {}
         Ok(found) => {
-            let _ = fs::remove_file(&partial);
             return Err(format!("The saved file does not read back as written ({} of {} blocks). The file was removed.", found.blocks, report.summary.blocks));
         }
         Err(e) => {
-            let _ = fs::remove_file(&partial);
             return Err(format!(
                 "The saved file failed its check: {e}. The file was removed."
             ));
         }
     }
     if cancel.load(AtomicOrdering::Relaxed) {
-        let _ = fs::remove_file(&partial);
         return Err("Stopped.".into());
     }
-    // A single same-directory rename preserves the existing file on failure.
-    fs::rename(&partial, out_path)
-        .map_err(|e| format!("Cannot give the file its final name: {e}"))?;
+    finish_output(file, out_path, &opts.replace)?;
     Ok(report)
+}
+
+fn finish_output(
+    file: tempfile::NamedTempFile,
+    path: &Path,
+    approved: &[PathBuf],
+) -> Result<(), String> {
+    // An unapproved file can appear even after the dialog and the read-back check.
+    let result = if approved.iter().any(|p| p == path) {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    };
+    result
+        .map(|_| ())
+        .map_err(|e| format!("Cannot save {}: {}", path.display(), e.error))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -771,6 +787,52 @@ pub fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// Makes a typed file name safe: no folder parts or characters Windows refuses, and an
+/// `.mkv` ending.
+fn clean_file_name(name: &str, index: usize) -> String {
+    let mut s: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if s.to_ascii_lowercase().ends_with(".mkv") {
+        s.truncate(s.len() - 4);
+    }
+    let mut s = s.trim_end_matches(['.', ' ']).trim().to_string();
+    if !s.is_empty() && !safe_backup_name(&s) {
+        s.insert(0, '_');
+    }
+    if s.is_empty() {
+        format!("title{index:02}.mkv")
+    } else {
+        format!("{s}.mkv")
+    }
+}
+
+/// The overwrite prompt and writer must use exactly the same names, including suffixes.
+pub fn output_names(titles: &[Title]) -> Vec<String> {
+    let mut names: Vec<_> = titles
+        .iter()
+        .filter(|t| t.selected)
+        .map(|t| {
+            let mut name = clean_file_name(&t.file_name, t.index);
+            name.truncate(name.len() - 4);
+            (t.index, name)
+        })
+        .collect();
+    crate::names::make_unique(&mut names);
+    names
+        .into_iter()
+        .map(|(_, name)| format!("{name}.mkv"))
+        .collect()
+}
+
 /// Saves every ticked title of a disc into `dir`.
 pub fn save_titles(
     disc: &Disc,
@@ -797,24 +859,10 @@ pub fn save_titles(
     }
     let (mut saved, mut failed) = (0, 0);
     let mut before = 0u64;
-    // Two titles may not share one file name.
-    let mut used: Vec<String> = Vec::new();
-    for t in &chosen {
+    for (t, name) in chosen.into_iter().zip(output_names(&disc.titles)) {
         if cancel.load(AtomicOrdering::Relaxed) {
             break;
         }
-        let mut name = if t.file_name.trim().is_empty() {
-            format!("title{:02}.mkv", t.index)
-        } else {
-            t.file_name.clone()
-        };
-        if !name.to_ascii_lowercase().ends_with(".mkv") {
-            name.push_str(".mkv");
-        }
-        if used.iter().any(|u| u.eq_ignore_ascii_case(&name)) {
-            name = format!("{}_t{:02}.mkv", &name[..name.len() - 4], t.index);
-        }
-        used.push(name.clone());
         let path = dir.join(&name);
         send(Event::Log(format!(
             "Saving title {} ({}) to {}",
@@ -919,7 +967,7 @@ fn safe_backup_name(name: &str) -> bool {
     !matches!(
         stem.strip_prefix("COM")
             .or_else(|| stem.strip_prefix("LPT")),
-        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
     )
 }
 
@@ -1215,6 +1263,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn existing_output_requires_approval_for_that_exact_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Film.mkv");
+        let staged = || {
+            let mut file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            file.write_all(b"new").unwrap();
+            file
+        };
+        let file = staged();
+        fs::write(&path, b"existing").unwrap();
+        assert!(finish_output(file, &path, &[dir.path().join("Other.mkv")]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        finish_output(staged(), &path, std::slice::from_ref(&path)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        finish_output(staged(), &dir.path().join("Other.mkv"), &[]).unwrap();
+    }
+
+    #[test]
     fn only_decrypted_backups_relocate_root_protection_files() {
         let dir = Path::new("copy");
         assert_eq!(backup_path(dir, "AACS", true), dir.join("AACS_backup"));
@@ -1274,6 +1341,7 @@ mod tests {
             let opts = RipOptions {
                 retry_count: 0,
                 buffer_bytes: 7,
+                ..Default::default()
             };
             backup_disc(d, &dst, &opts, &cancel, &tx, &|| {
                 if stop && copy.exists() {
@@ -1363,5 +1431,25 @@ mod tests {
             .map(|q| (q.sort, q.seq))
             .collect();
         assert_eq!(order, vec![(10, 1), (10, 3), (20, 2), (30, 0)]);
+    }
+}
+
+#[cfg(test)]
+mod file_name_tests {
+    use super::clean_file_name;
+
+    #[test]
+    fn typed_names_are_made_safe() {
+        assert_eq!(clean_file_name("Film_t00.mkv", 0), "Film_t00.mkv");
+        assert_eq!(clean_file_name("  Film  ", 3), "Film.mkv");
+        assert_eq!(clean_file_name("a/b\\c:d*e?.MKV", 1), "a_b_c_d_e_.mkv");
+        assert_eq!(clean_file_name("", 7), "title07.mkv");
+        assert_eq!(clean_file_name("...", 2), "title02.mkv");
+        assert_eq!(clean_file_name(".mkv", 12), "title12.mkv");
+        assert_eq!(clean_file_name("con", 0), "_con.mkv");
+        assert_eq!(clean_file_name("COM1.mkv", 0), "_COM1.mkv");
+        assert_eq!(clean_file_name("LPT².mkv", 0), "_LPT².mkv");
+        assert_eq!(clean_file_name("CONOUT$.mkv", 0), "_CONOUT$.mkv");
+        assert_eq!(clean_file_name("Concert", 0), "Concert.mkv");
     }
 }

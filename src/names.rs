@@ -344,13 +344,17 @@ pub fn suggest(pattern: &str, facts: &NameFacts) -> String {
 /// Two titles must not share a name: a title whose name was already taken by an earlier one
 /// gets `_t` and its two-digit number added.
 pub fn make_unique(names: &mut [(usize, String)]) {
-    let mut lower: Vec<String> = names.iter().map(|(_, n)| n.to_lowercase()).collect();
-    for i in 1..names.len() {
-        if lower[..i].contains(&lower[i]) {
-            let index = names[i].0;
-            names[i].1.push_str(&format!("_t{index:02}"));
-            // Keep the lowercased list in step so a later title compares against the new name.
-            lower[i] = names[i].1.to_lowercase();
+    let mut used = std::collections::HashSet::new();
+    for (index, name) in names {
+        if used.insert(name.to_lowercase()) {
+            continue;
+        }
+        let base = format!("{name}_t{index:02}");
+        *name = base.clone();
+        let mut n = 2;
+        while !used.insert(name.to_lowercase()) {
+            *name = format!("{base}_{n}");
+            n += 1;
         }
     }
 }
@@ -491,6 +495,17 @@ mod tests {
         assert_eq!(name.len(), MAX_NAME_BYTES);
         let wide = "é".repeat(400);
         assert!(suggest("{NAME}", &facts(&wide, 1)).len() <= MAX_NAME_BYTES);
+    }
+
+    #[test]
+    fn a_numbered_name_may_already_be_taken() {
+        let mut names = [
+            (0, "Film".into()),
+            (1, "FILM_t02".into()),
+            (2, "film".into()),
+        ];
+        make_unique(&mut names);
+        assert_eq!(names[2].1, "film_t02_2");
     }
 
     #[test]

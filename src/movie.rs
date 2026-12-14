@@ -236,6 +236,33 @@ mod tests {
     }
 
     #[test]
+    fn output_plan_resolves_collisions_after_cleaning_selected_titles() {
+        let title = |index, name: &str, selected| bd::Title {
+            index,
+            duration: 1,
+            angles: 1,
+            source: String::new(),
+            items: vec![],
+            chapters: vec![],
+            size: 0,
+            tracks: vec![],
+            selected,
+            name: String::new(),
+            file_name: name.into(),
+        };
+        let titles = [
+            title(0, "A_B", false),
+            title(1, "A/B.mkv", true),
+            title(2, "a:b", true),
+            title(3, "A_B_t02.mkv", true),
+        ];
+        assert_eq!(
+            crate::rip::output_names(&titles),
+            ["A_B.mkv", "a_b_t02.mkv", "A_B_t02_t03.mkv"]
+        );
+    }
+
+    #[test]
     fn title_and_largest_safe_cover() {
         let (name,art)=metadata(r#"<disc><title><name> One &amp; Two </name></title><thumbnail href="./s.jpg" size="120x90"/><thumbnail href="../bad.jpg" size="5000x2"/><thumbnail href="big.jpg" size="640x360"/></disc>"#).unwrap();
         assert_eq!(name, "One & Two");

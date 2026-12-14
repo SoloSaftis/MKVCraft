@@ -123,7 +123,7 @@ pub struct App {
     draft: Settings,
     show_about: bool,
     message: Option<(String, String)>,
-    confirm_overwrite: Option<Vec<String>>,
+    confirm_overwrite: Option<Vec<PathBuf>>,
     screenshot: Option<Screenshot>,
     /// Output folder, when it was asked, and its free room.
     free_cache: Option<(String, Instant, Option<u64>)>,
@@ -448,9 +448,14 @@ impl App {
                     ScanMsg::Done(Ok(disc)) => {
                         finished = true;
                         self.log(format!(
-                            "{}: {} titles found. Protection: {}.",
+                            "{}: {} {} found. Protection: {}.",
                             disc.kind.text(),
                             disc.titles.len(),
+                            if disc.titles.len() == 1 {
+                                "title"
+                            } else {
+                                "titles"
+                            },
                             disc.protection.text()
                         ));
                         for s in &disc.skipped {
@@ -537,7 +542,13 @@ impl App {
             match finished {
                 Some((saved, failed, cancelled)) => {
                     let noun = if job.what == "backup" {
-                        "files copied"
+                        if saved == 1 {
+                            "file copied"
+                        } else {
+                            "files copied"
+                        }
+                    } else if saved == 1 {
+                        "title saved"
                     } else {
                         "titles saved"
                     };
@@ -573,23 +584,7 @@ impl App {
         }
     }
 
-    fn target_names(&self) -> Vec<(usize, PathBuf)> {
-        let Some(d) = &self.disc else {
-            return Vec::new();
-        };
-        d.titles
-            .iter()
-            .filter(|t| t.selected)
-            .map(|t| {
-                (
-                    t.index,
-                    Path::new(self.output_dir.trim()).join(clean_file_name(&t.file_name, t.index)),
-                )
-            })
-            .collect()
-    }
-
-    fn start_save(&mut self, ctx: &egui::Context, confirmed: bool) {
+    fn start_save(&mut self, ctx: &egui::Context, approved: Vec<PathBuf>) {
         let Some(disc) = &self.disc else { return };
         if self.busy() {
             return;
@@ -616,24 +611,19 @@ impl App {
             ));
             return;
         }
-        if !confirmed {
-            let existing: Vec<String> = self
-                .target_names()
-                .into_iter()
-                .filter(|(_, p)| p.exists())
-                .map(|(_, p)| p.display().to_string())
-                .collect();
-            if !existing.is_empty() {
-                self.confirm_overwrite = Some(existing);
-                return;
-            }
-        }
-        let mut snap = snapshot(disc);
-        for t in snap.titles.iter_mut() {
-            t.file_name = clean_file_name(&t.file_name, t.index);
-        }
         let dir = PathBuf::from(self.output_dir.trim());
-        let opts = self.settings.rip_options();
+        let existing: Vec<_> = rip::output_names(&disc.titles)
+            .into_iter()
+            .map(|name| dir.join(name))
+            .filter(|path| path.exists())
+            .collect();
+        if existing.iter().any(|path| !approved.contains(path)) {
+            self.confirm_overwrite = Some(existing);
+            return;
+        }
+        let snap = snapshot(disc);
+        let mut opts = self.settings.rip_options();
+        opts.replace = existing;
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let (c2, wake) = (cancel.clone(), ctx.clone());
@@ -974,7 +964,7 @@ impl App {
             Action::SaveDriveDetails => {
                 self.save_drive_details();
             }
-            Action::Save => self.start_save(ctx, false),
+            Action::Save => self.start_save(ctx, Vec::new()),
             Action::Backup => self.start_backup(ctx),
             Action::Stop => {
                 if let Some(j) = &self.job {
@@ -1267,8 +1257,13 @@ impl App {
             "Reading the source…".to_string()
         } else if let Some(d) = &self.disc {
             format!(
-                "{} titles, {} ticked",
+                "{} {}, {} ticked",
                 d.titles.len(),
+                if d.titles.len() == 1 {
+                    "title"
+                } else {
+                    "titles"
+                },
                 d.titles.iter().filter(|t| t.selected).count()
             )
         } else {
@@ -2273,7 +2268,12 @@ impl App {
                     ));
                     for f in files.iter().take(6) {
                         ui.add(
-                            egui::Label::new(RichText::new(f).size(12.0).color(p.muted)).truncate(),
+                            egui::Label::new(
+                                RichText::new(f.display().to_string())
+                                    .size(12.0)
+                                    .color(p.muted),
+                            )
+                            .truncate(),
                         );
                     }
                     if files.len() > 6 {
@@ -2299,7 +2299,7 @@ impl App {
             match answer {
                 Some(true) => {
                     self.confirm_overwrite = None;
-                    self.start_save(ctx, true);
+                    self.start_save(ctx, files);
                 }
                 Some(false) => self.confirm_overwrite = None,
                 None => {}
@@ -2388,40 +2388,6 @@ fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
     }
     w.write_image_data(&bytes).map_err(|e| e.to_string())?;
     w.finish().map_err(|e| e.to_string())
-}
-
-/// Makes a typed file name safe: no folder parts or characters Windows refuses, and an
-/// `.mkv` ending.
-fn clean_file_name(name: &str, index: usize) -> String {
-    let mut s: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    if s.to_ascii_lowercase().ends_with(".mkv") {
-        s.truncate(s.len() - 4);
-    }
-    let mut s = s.trim().trim_end_matches('.').trim().to_string();
-    // Windows keeps a few names for devices; a file cannot be called that.
-    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
-        s.insert(0, '_');
-    }
-    if s.is_empty() {
-        format!("title{index:02}.mkv")
-    } else {
-        format!("{s}.mkv")
-    }
 }
 
 fn title_description(t: &Title) -> String {
@@ -2627,23 +2593,5 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.walk_input(raw_input);
-    }
-}
-
-#[cfg(test)]
-mod file_name_tests {
-    use super::clean_file_name;
-
-    #[test]
-    fn typed_names_are_made_safe() {
-        assert_eq!(clean_file_name("Film_t00.mkv", 0), "Film_t00.mkv");
-        assert_eq!(clean_file_name("  Film  ", 3), "Film.mkv");
-        assert_eq!(clean_file_name("a/b\\c:d*e?.MKV", 1), "a_b_c_d_e_.mkv");
-        assert_eq!(clean_file_name("", 7), "title07.mkv");
-        assert_eq!(clean_file_name("...", 2), "title02.mkv");
-        assert_eq!(clean_file_name(".mkv", 12), "title12.mkv");
-        assert_eq!(clean_file_name("con", 0), "_con.mkv");
-        assert_eq!(clean_file_name("COM1.mkv", 0), "_COM1.mkv");
-        assert_eq!(clean_file_name("Concert", 0), "Concert.mkv");
     }
 }

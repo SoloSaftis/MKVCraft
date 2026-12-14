@@ -260,6 +260,7 @@ impl Settings {
         RipOptions {
             retry_count: self.retry_count,
             buffer_bytes: self.read_buffer_mb as usize * 1024 * 1024,
+            ..Default::default()
         }
     }
 

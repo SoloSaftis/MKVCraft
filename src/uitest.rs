@@ -247,7 +247,7 @@ fn steps(has_source: bool, can_save: bool) -> Vec<Step> {
         Do::Call(|a, _| {
             a.message = Some((
                 "Finished".into(),
-                "1 titles saved, 0 failed.\n\nEvery saved file was read back and checked.".into(),
+                "1 title saved, 0 failed.\n\nEvery saved file was read back and checked.".into(),
             ))
         }),
         40,
@@ -778,7 +778,7 @@ impl App {
                     Do::Save => {
                         if let Some(dir) = &w.save_dir {
                             self.output_dir = dir.display().to_string();
-                            self.start_save(ctx, true);
+                            self.start_save(ctx, Vec::new());
                         }
                     }
                 }

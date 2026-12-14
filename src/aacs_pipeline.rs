@@ -490,6 +490,7 @@ mod tests {
             &rip::RipOptions {
                 retry_count: 0,
                 buffer_bytes: 117,
+                ..Default::default()
             },
             &AtomicBool::new(false),
             &tx,
