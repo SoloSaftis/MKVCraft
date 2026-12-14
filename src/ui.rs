@@ -124,6 +124,7 @@ pub struct App {
     scan: Option<Receiver<ScanMsg>>,
     job: Option<Job>,
     show_settings: bool,
+    resume_chat: bool,
     settings_tab: SettingsTab,
     draft: Settings,
     show_about: bool,
@@ -258,6 +259,7 @@ impl App {
             scan: None,
             job: None,
             show_settings: false,
+            resume_chat: false,
             settings_tab: SettingsTab::Video,
             show_about: false,
             mcp_setup: Default::default(),
@@ -291,6 +293,13 @@ impl App {
                     .lock()
                     .unwrap()
                     .launch(&ctx, None, app.screenshot.is_some())
+            }
+            Some("chat")
+                if app.screenshot.is_none()
+                    && !crate::ai_ui::Chat::configured(&app.settings.ai) =>
+            {
+                app.settings_tab = SettingsTab::Ai;
+                app.act(Action::Settings, &ctx);
             }
             Some("chat") => app.chat.lock().unwrap().launch(&ctx),
             Some("firmware") => app.tools.open = true,
@@ -1207,7 +1216,12 @@ impl App {
                 .on_hover_text("Open chat in a separate window")
                 .clicked()
             {
-                self.chat.lock().unwrap().launch(ui.ctx());
+                if crate::ai_ui::Chat::configured(&self.settings.ai) {
+                    self.chat.lock().unwrap().launch(ui.ctx());
+                } else {
+                    self.settings_tab = SettingsTab::Ai;
+                    actions.push(Action::Settings);
+                }
             }
             let help = ui.menu_button("Help", |ui| {
                 if ui.button("Connect an AI client…").clicked() {
@@ -2267,7 +2281,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(message).color(if found { p.ok } else { p.muted })).wrap());
                         ui.add_space(8.0);
                         ui.separator();
-                        self.updates.show(ui, &d.keys_path);
+                        self.updates.show(ui, &mut d.keys_path);
                     }
                 }
             });
@@ -2312,9 +2326,6 @@ impl App {
                 return;
             }
             self.apply_settings(ctx);
-            if launch_chat {
-                self.chat.lock().unwrap().launch(ctx);
-            }
         }
         if self.updates.busy() {
             if dialog_escape(ctx) {
@@ -2325,6 +2336,10 @@ impl App {
         if close || dialog_escape(ctx) {
             self.chat.lock().unwrap().end_settings();
             self.show_settings = false;
+            let resume = std::mem::take(&mut self.resume_chat);
+            if (resume || launch_chat) && crate::ai_ui::Chat::configured(&self.settings.ai) {
+                self.chat.lock().unwrap().launch(ctx);
+            }
         }
     }
 
@@ -2731,6 +2746,7 @@ impl eframe::App for App {
             }
         });
         if crate::ai_ui::Chat::show(&self.chat, &ctx, &self.settings.ai) {
+            self.resume_chat = true;
             self.settings_tab = SettingsTab::Ai;
             if !self.show_settings {
                 self.act(Action::Settings, &ctx);

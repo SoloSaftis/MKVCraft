@@ -1,6 +1,6 @@
 # Set up MKVCraft on a Linux PC
 
-**For educational purposes only.** This guide covers the public and local Personal 0.4.4 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) and an optional [live LibreDrive check](#live-libredrive-verification). Production writes are locked.
+**For educational purposes only.** This guide covers the public and local Personal 0.4.5 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) and an optional [live LibreDrive check](#live-libredrive-verification). Production writes are locked.
 
 ## Paste this into Codex
 
@@ -19,27 +19,27 @@ your-folder/
 │   ├── docs/
 │   ├── packaging/setup_linux.py
 │   └── installers/Linux/
-│       ├── mkvcraft_0.4.4-1_amd64.deb
+│       ├── mkvcraft_0.4.5-1_amd64.deb
 │       └── SHA256SUMS
 └── MKVCraft-internal/
     ├── AGENTS.md
     ├── HANDOVER.md
     └── Local/
         ├── My Versions/Linux/
-        │   ├── mkvcraft-personal_0.4.4-1_amd64.deb
+        │   ├── mkvcraft-personal_0.4.5-1_amd64.deb
         │   └── SHA256SUMS
         ├── Development/              (for rebuilding Personal)
         └── Firmware/                 (for rebuilding or verifying the archive)
             └── Library.json
 ```
 
-The helper also accepts a matching package and manifest together under a `0.4.4` subfolder of each Linux directory when the current package is absent at the top level. For a smaller transfer include the files shown above, keeping the two DEBs and both manifests. The installed Personal app can search its embedded index offline without the raw archive. For maintenance copy the source trees and all of `Development` and `Firmware`. Leave sensitive history, credentials, Windows tools and generated build caches behind when possible. Git metadata is optional for installation. Treat any copied Git configuration and hooks as executable content and review before use.
+The helper also accepts a matching package and manifest together under a `0.4.5` subfolder of each Linux directory when the current package is absent at the top level. For a smaller transfer include the files shown above, keeping the two DEBs and both manifests. The installed Personal app can search its embedded index offline without the raw archive. For maintenance copy the source trees and all of `Development` and `Firmware`. Leave sensitive history, credentials, Windows tools and generated build caches behind when possible. Git metadata is optional for installation. Treat any copied Git configuration and hooks as executable content and review before use.
 
 ## Check and install
 
 Use a regular Linux desktop account on x86-64 with glibc 2.35+, Python 3.9+ and `ar` from binutils. Allow 1 GB of free space beyond the copied files for staging. Use the distribution's package manager for missing dependencies. On Debian or Ubuntu install `python3 binutils libxkbcommon-x11-0`. On Fedora or Arch use `python3 binutils libxkbcommon-x11` or `python binutils libxkbcommon-x11` respectively. The X11 keyboard library is necessary for X11 sessions and the X11 fallback on Wayland. Check graphics, X11 or Wayland and a working desktop portal. No Rust toolchain, AI account or network is needed for a complete prebuilt transfer.
 
-1. Compare package hashes against trusted originals. Use the [v0.4.4 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.4/SHA256SUMS.txt) for the public packages and the trusted handover checksums for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
+1. Compare package hashes against trusted originals. Use the [v0.4.5 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.5/SHA256SUMS.txt) for the public packages and the trusted handover checksums for Personal. A manifest copied with an unsigned package alone cannot establish who produced it. The check step runs the binaries.
 2. From the parent folder run the following commands in order. Stop on any failure.
 
 ```sh
@@ -56,9 +56,9 @@ For a full transfer add `--verify-library` to the check command. This hashes eve
 
 The [setup script](../packaging/setup_linux.py) reads the fixed DEB payloads on compatible distributions, checks SHA-256 and runs offline diagnostics before installation. No package scripts run. Files go under `~/.local`, without sudo. An identical re-run leaves installed files alone. A conflicting file stops installation. Use one installation method per edition. For system packages follow the [distribution guide](../README.md#linux-installation) with the matching package name.
 
-The current setup also runs a full read of each staged executable to check the benchmark engine. This never opens a drive. Use the current DEB for the per-user method even on Fedora and Arch. For native system installs use the RPM on Fedora or the Arch package on CachyOS. Use the matching 0.4.4 package from each edition and allow the package manager to resolve current distribution dependencies. Avoid mixing system and per-user installations.
+The current setup also runs a full read of each staged executable to check the benchmark engine. This never opens a drive. Use the current DEB for the per-user method even on Fedora and Arch. For native system installs use the RPM on Fedora or the Arch package on CachyOS. Use the matching 0.4.5 package from each edition and allow the package manager to resolve current distribution dependencies. Avoid mixing system and per-user installations.
 
-For recovery from 0.4.4, close both apps and follow the removal instructions below. Restore the 0.4.3 packages and their original manifests from your backup. Use `--v043` with the check and install commands. The setup helper never silently picks an older package.
+For recovery from 0.4.5, close both apps and follow the removal instructions below. Restore the 0.4.4 packages and their original manifests from your backup. Use `--v044` with the check and install commands. The setup helper never silently picks an older package.
 
 ## Live LibreDrive verification
 
@@ -101,7 +101,7 @@ For a Wayland-only check, launch `env -u DISPLAY "$HOME/.local/bin/mkvcraft"` in
 
 ## If you have only GitHub
 
-For a system installation use the [DEB, RPM or Arch package](../README.md#linux-installation). For per-user public setup, place the [public DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.4/mkvcraft_0.4.4-1_amd64.deb) and the [v0.4.4 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.4/SHA256SUMS.txt) in `installers/Linux`. Save the manifest there as `SHA256SUMS`. Add `--edition public` to both setup commands for 0.4.4. Leave out `--verify-library` for a public-only installation. Use `--legacy` only when restoring v0.3.0 with its original manifest. Alternatively [build from source](MAINTENANCE.md).
+For a system installation use the [DEB, RPM or Arch package](../README.md#linux-installation). For per-user public setup, place the [public DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.5/mkvcraft_0.4.5-1_amd64.deb) and the [v0.4.5 manifest](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.5/SHA256SUMS.txt) in `installers/Linux`. Save the manifest there as `SHA256SUMS`. Add `--edition public` to both setup commands for 0.4.5. Leave out `--verify-library` for a public-only installation. Use `--legacy` only when restoring v0.3.0 with its original manifest. Alternatively [build from source](MAINTENANCE.md).
 
 If you moved an existing database from Windows, follow [Disc keys and KEYDB.cfg setup](keys/README.md) to select its Linux path.
 

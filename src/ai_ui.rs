@@ -29,6 +29,9 @@ fn id() -> egui::ViewportId {
 }
 
 impl Chat {
+    pub fn configured(c: &Config) -> bool {
+        c.validate().is_ok() && !c.model.trim().is_empty()
+    }
     pub fn capture(&mut self, ui: &mut egui::Ui, c: &Config) -> bool {
         if self.open {
             self.draw(ui, c, &mut false, true);
@@ -182,12 +185,7 @@ impl Chat {
             "Only messages you send and prior turns go to the provider. Usage charges may apply.",
         );
         ui.add_space(6.);
-        look::primary_button(
-            ui,
-            "Save and open chat",
-            c.validate().is_ok() && !c.model.is_empty(),
-        )
-        .clicked()
+        look::primary_button(ui, "Save and open chat", Self::configured(c)).clicked()
     }
     fn poll(&mut self, ctx: &egui::Context) {
         for listing in [false, true] {
@@ -285,10 +283,14 @@ impl Chat {
     ) -> bool {
         let mut state = shared.lock().unwrap();
         state.poll(ctx);
+        if std::mem::take(&mut state.requested_settings) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            return true;
+        }
         if !state.open {
             return false;
         }
-        let requested = std::mem::take(&mut state.requested_settings);
         let mut builder = crate::look::native_window()
             .with_title("MKVCraft • AI chat")
             .with_inner_size([660., 700.])
@@ -322,17 +324,25 @@ impl Chat {
             let mut settings = false;
             state.draw(ui, &config, &mut settings, false);
             if settings {
+                // Retire the child before opening the parent modal, even when
+                // the compositor declines a focus request. Keep chat state intact.
+                state.open = false;
                 state.requested_settings = true;
+                look::close_tool(ui.ctx(), id());
+                ui.ctx().send_viewport_cmd_to(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportCommand::Minimized(false),
+                );
                 ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 ui.ctx()
                     .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             }
         });
-        requested
+        false
     }
     fn draw(&mut self, ui: &mut egui::Ui, c: &Config, settings: &mut bool, capture: bool) {
         let p = look::pal(ui);
-        let configured = c.validate().is_ok() && !c.model.is_empty();
+        let configured = Self::configured(c);
         egui::Panel::top("chat-header").show(ui, |ui| {
             ui.add_space(8.);
             ui.horizontal(|ui| {
@@ -464,5 +474,19 @@ impl Chat {
                 ui.add_space(8.);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    #[test]
+    fn empty_chat_routes_to_setup() {
+        let mut c = Config::default();
+        assert!(!Chat::configured(&c));
+        c.model = "local-model".into();
+        assert!(Chat::configured(&c));
+        c.base = "invalid".into();
+        assert!(!Chat::configured(&c));
     }
 }

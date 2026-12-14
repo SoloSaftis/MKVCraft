@@ -1,6 +1,6 @@
 # <img src="packaging/mkvcraft.png" width="42" alt=""> MKVCraft
 
-[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.4) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
+[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.5) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
@@ -25,7 +25,7 @@ The app saves settings in the current user's profile. On the first run it can re
 
 ## Disc keys
 
-The [AACS key database guide for Blu-ray and UHD discs](docs/keys/README.md) covers selecting a local [KEYDB.cfg](docs/keys/README.md#2-select-the-file) on Windows or Linux and [troubleshooting missing keys](docs/keys/README.md#troubleshooting). MKVCraft stores the file location locally. The optional update check compares dates. In 0.4.4, **Download and install…** asks for confirmation before downloading and selecting a database. No disc identifiers are sent.
+The [AACS key database guide for Blu-ray and UHD discs](docs/keys/README.md) covers selecting a local [KEYDB.cfg](docs/keys/README.md#2-select-the-file) on Windows or Linux and [troubleshooting missing keys](docs/keys/README.md#troubleshooting). MKVCraft stores the file location locally. The optional update check compares dates. In 0.4.5, **Check all languages** checks 16 archive dates. **Download and manage languages…** updates installed editions and lets you choose additional ones after confirmation. No disc identifiers are sent.
 
 External reference · [FindVUK Online Database](https://fvonline-db.bplaced.net/)
 
@@ -51,7 +51,7 @@ A benchmark cannot predict remaining drive life, verify LibreDrive or qualify a 
 
 ## AI chat
 
-Select **AI chat** on the menu bar to open a separate window. On first use, choose **Set up AI** or go to **Settings → AI** in the main window.
+Select **AI chat**. If you have no valid model configured, the main window opens **Settings → AI** first. With a configured model, Chat opens separately. Choosing **AI settings** from Chat temporarily hides the chat window while you edit the connection.
 
 1. Pick a provider or enter a trusted OpenAI-compatible base URL. Ollama and LM Studio run locally when you have installed a server and loaded a model. Remote servers require HTTPS. Use a base address without credentials or a query string.
 2. For a hosted service, paste your own API key in the masked field. A blank field uses the environment variable shown for that exact preset, if available. MKVCraft saves the address and model ID. Pasted keys last only for this app session.
@@ -103,15 +103,15 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-Download one [MKVCraft 0.4.4 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.4) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
+Download one [MKVCraft 0.4.5 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.5) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
 
 | Distribution | Download | Install from the download directory |
 | --- | --- | --- |
-| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.4/mkvcraft_0.4.4-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.4-1_amd64.deb` |
-| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.4/mkvcraft-0.4.4-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.4-1.x86_64.rpm` |
-| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.4/mkvcraft-0.4.4-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.4-1-x86_64.pkg.tar.zst` |
+| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.5/mkvcraft_0.4.5-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.5-1_amd64.deb` |
+| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.5/mkvcraft-0.4.5-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.5-1.x86_64.rpm` |
+| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.5/mkvcraft-0.4.5-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.5-1-x86_64.pkg.tar.zst` |
 
-The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.4/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
+The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.5/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 

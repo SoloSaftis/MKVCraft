@@ -32,13 +32,15 @@ You can also enter a folder path. MKVCraft looks for `keydb.cfg`, `KEYDB.cfg`, `
 
 To switch databases, keep the old file until you have checked the new one. Select the new path and click **Apply**. If you replaced a file at the same path, close and reopen the disc. To remove the saved path, click **Clear** and **OK**. The file stays on your computer.
 
-### Download and install in 0.4.4
+### Manage languages in 0.4.5
 
-Open **Settings → Disc keys**. **Check for updates** compares dates only. The website date covers multiple languages, so an individual edition can still be current.
+**Settings → Disc keys → Check all languages** checks the archive dates for all 16 supported languages without downloading database contents. Archive timestamps can differ from the creation time inside the file. The installer compares the internal dates before replacing a database.
 
-Choose a language and click **Download and install…**. Review the third-party provider and destination. Confirm only if you are authorized to use the data. Cancel leaves your files unchanged. FindVUK receives a normal HTTPS request with your IP address and language. MKVCraft sends no disc identifiers or local keys. No database ships with the app.
+Choose **Download and manage languages…**. Installed editions are included automatically. Tick any additional languages and select the active one. Review the provider and destination before confirming. Cancel leaves the collection unchanged. FindVUK receives HTTPS requests with your IP address and the requested languages. MKVCraft sends no disc identifiers or local keys. Only download data you are authorized to use.
 
-After confirmation, MKVCraft checks the ZIP, creation time and record count, then selects the installed file immediately. Reopen any loaded disc. Standalone downloads go in `Downloads/<language>` beside the MKVCraft settings file. An unrelated file you selected stays where it was. For an indexed collection, selecting its database fixes the language and updates its matching ZIP, JSON index and checksums together.
+Each archive can use about 24 MB of bandwidth. The app saves languages individually, reports failures and keeps successful updates. Return to the same dialog to add more languages. To switch between installed databases offline, select a language from the installed list and click **Apply**. Reopen a loaded disc after updating the same file.
+
+Standalone downloads go in `Downloads/<language>` beside the settings file. A custom file outside this folder stays unchanged. Indexed collections also maintain the original ZIPs and both manifests. Each language has its own recovery point. Restore in reverse order if rolling back multiple changes. When undoing an addition, move the new database and matching ZIP out of the collection before restoring the earlier manifests.
 
 Before replacing files, MKVCraft saves the previous set in a `Before-update-…` directory under the collection root or standalone language folder. If interrupted during replacement, close the app, preserve the current files and restore the matching set from one backup. For a collection, restore the CFG to its language folder, the ZIP to Originals and both manifests to the root. Verify the inventory before retrying. The archive has no independent publisher signature check. Downloads require confirmation each time.
 

@@ -2,7 +2,6 @@ use super::database_update::{target, Target, LANGS};
 use chrono::NaiveDateTime;
 use eframe::egui;
 use std::{
-    io::Read,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -39,46 +38,120 @@ pub(super) fn local_date(text: &str) -> Option<NaiveDateTime> {
     let stamp = header.split_once(", ")?.1.trim();
     NaiveDateTime::parse_from_str(stamp, "%d-%b-%y %H:%M:%S UTC").ok()
 }
-fn online_date(page: &str) -> Option<NaiveDateTime> {
-    let s = page.split_once("LastUpdate:")?.1;
-    let at = s.find(|c: char| c.is_ascii_digit())?;
-    NaiveDateTime::parse_from_str(s.get(at..at + 19)?, "%Y-%m-%d %H:%M:%S").ok()
+fn agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(12)))
+            .build(),
+    )
 }
+
 pub(crate) fn check(path: &str) -> Result<String, String> {
-    let local = crate::aacs_pipeline::database(path).and_then(|db| {
-        let mut bytes = Vec::new();
-        std::fs::File::open(db)
-            .ok()?
-            .take(2048)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        local_date(&String::from_utf8_lossy(&bytes))
-    });
-    let bytes = fetch(DB_URL, 512 * 1024)?;
-    let online = online_date(&String::from_utf8_lossy(&bytes))
-        .ok_or("FindVUK did not report a recognizable update date.")?;
-    let Some(local) = local else {
-        return Ok(format!(
-            "FindVUK updated {online}. Local creation date unavailable."
-        ));
-    };
-    // The site gives a wall clock without naming a timezone. Do not equate it with UTC.
-    let result = match online.date().cmp(&local.date()) {
-        std::cmp::Ordering::Greater => "A later database date is available.",
-        std::cmp::Ordering::Less => "Your database has a later date.",
-        std::cmp::Ordering::Equal => {
-            "Same date. The site gives no time zone for an exact comparison."
+    let list = target(path, 0)?.editions();
+    let client = agent();
+    let mut report = Vec::new();
+    // Bound concurrency and request metadata only, including for available editions.
+    for group in list.chunks(4) {
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = group
+                .iter()
+                .map(|t| {
+                    scope.spawn(|| format!("{} • {}", t.language(), t.status(t.remote(&client))))
+                })
+                .collect();
+            for job in jobs {
+                report.push(job.join().unwrap_or_else(|_| "Check interrupted".into()));
+            }
+        });
+    }
+    Ok(report.join("\n"))
+}
+
+struct Plan {
+    items: Vec<Target>,
+    selected: Vec<bool>,
+    active: usize,
+}
+impl Plan {
+    fn new(t: Target) -> Self {
+        let items = t.editions();
+        let active = items
+            .iter()
+            .position(|item| item.code == t.code)
+            .unwrap_or(0);
+        let mut selected: Vec<bool> = items.iter().map(|item| item.file.is_file()).collect();
+        selected[active] = true;
+        Self {
+            items,
+            selected,
+            active,
         }
-    };
-    Ok(format!("{result}\nLocal   {local} UTC\nFindVUK   {online}"))
+    }
+    fn run(self, tx: mpsc::Sender<Event>) {
+        let client = agent();
+        let total = self.selected.iter().filter(|x| **x).count();
+        let mut updated = 0;
+        let mut kept = 0;
+        let mut errors = vec![];
+        let mut active = None;
+        // Serialize writes because every edition shares the same two manifests.
+        for (i, t) in self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.selected[*i])
+        {
+            let step = updated + kept + errors.len() + 1;
+            if tx
+                .send(Event::Progress(format!(
+                    "{}  •  {step} of {total}",
+                    t.language()
+                )))
+                .is_err()
+            {
+                return;
+            }
+            match t.download(&client) {
+                Ok(changed) => {
+                    if changed {
+                        updated += 1
+                    } else {
+                        kept += 1
+                    }
+                    if i == self.active {
+                        active = Some(t.file.to_string_lossy().into_owned());
+                    }
+                }
+                Err(e) => errors.push(format!("{} — {e}", t.language())),
+            }
+        }
+        let mut summary = format!(
+            "{updated} installed or updated, {kept} current, {} failed.",
+            errors.len()
+        );
+        if updated > 0 {
+            summary.push_str(" Reopen any loaded disc to use the updates.");
+        }
+        if !errors.is_empty() {
+            summary.push('\n');
+            summary.push_str(&errors.join("\n"));
+        }
+        let _ = tx.send(Event::Finished(active, summary));
+    }
+}
+enum Event {
+    Progress(String),
+    Finished(Option<String>, String),
 }
 
 #[derive(Default)]
 pub struct Updates {
     pending: Option<mpsc::Receiver<Result<String, String>>>,
-    installing: Option<mpsc::Receiver<Result<String, String>>>,
-    confirm: Option<Target>,
-    language: Option<usize>,
+    installing: Option<mpsc::Receiver<Event>>,
+    progress: String,
+    confirm: Option<Plan>,
     last: Option<Instant>,
     checked: String,
     result: Option<Result<String, String>>,
@@ -112,69 +185,95 @@ impl Updates {
         self.result=Some(Err("Installed for this session. Could not save the database path. Check settings permissions.".into()));
     }
     pub fn dialog(&mut self, ui: &mut egui::Ui) {
-        let Some(t) = self.confirm.as_ref() else {
+        let Some(plan) = self.confirm.as_mut() else {
             ui.spinner();
-            ui.label("Downloading and verifying the database. Please leave MKVCraft open.");
+            ui.strong(&self.progress);
+            ui.label("Please leave MKVCraft open while it verifies and saves each language.");
             return;
         };
-        ui.heading("Download disc database?");
+        ui.heading("Update databases and add languages");
+        ui.label("Installed languages are included automatically. Select any others to add. You can return here later.");
+        egui::Grid::new("language_choices")
+            .num_columns(4)
+            .show(ui, |ui| {
+                for (i, t) in plan.items.iter().enumerate() {
+                    let installed = t.file.is_file();
+                    if installed || plan.active == i {
+                        plan.selected[i] = true;
+                    }
+                    ui.add_enabled(
+                        !installed && plan.active != i,
+                        egui::Checkbox::new(&mut plan.selected[i], t.language()),
+                    );
+                    if i % 4 == 3 {
+                        ui.end_row();
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label("Active language");
+            egui::ComboBox::from_id_salt("active_lang")
+                .selected_text(plan.items[plan.active].language())
+                .show_ui(ui, |ui| {
+                    for (i, t) in plan.items.iter().enumerate() {
+                        if plan.selected[i] {
+                            ui.selectable_value(&mut plan.active, i, t.language());
+                        }
+                    }
+                });
+        });
+        ui.label(format!(
+            "Destination: {}",
+            plan.items[0].collection().display()
+        ));
         ui.label("No keys ship with MKVCraft. Only download data you are authorized to use.");
-        ui.label("FindVUK is a third-party provider. It receives your IP address and language request. MKVCraft sends no disc identifiers or local keys.");
-        ui.label(format!("Source: {DB_URL}"));
-        ui.label(format!("Language: {}", t.language()));
-        ui.strong("Install and select");
-        ui.label(t.file.display().to_string());
-        if t.managed() {
-            ui.label("The original ZIP and both collection manifests will also be updated.");
-        } else {
-            ui.label("Custom databases outside this folder stay unchanged.");
+        ui.label(format!("FindVUK ({DB_URL}) receives your IP address and language requests. No disc identifiers or local keys are sent."));
+        ui.label("Each language may download about 24 MB. Replacements are backed up. Changes take effect immediately.");
+        if plan.items[0].managed() {
+            ui.label("Matching ZIPs and both inventory files will also be updated.");
         }
-        ui.label("Existing versions are backed up. Installation takes effect immediately, even if you later cancel Settings.");
         ui.separator();
         ui.horizontal(|ui| {
             if ui.button("Cancel").clicked() {
                 self.confirm = None;
             } else if ui.button("Download and install").clicked() {
-                let t = self.confirm.take().unwrap();
+                let plan = self.confirm.take().unwrap();
                 self.result = None;
+                self.progress = "Preparing downloads…".into();
                 let (tx, rx) = mpsc::channel();
                 self.installing = Some(rx);
-                std::thread::spawn(move || {
-                    let _ = tx.send(t.download());
-                });
+                std::thread::spawn(move || plan.run(tx));
                 ui.ctx().request_repaint();
             }
         });
     }
     pub fn poll_install(&mut self, ctx: &egui::Context) -> Option<String> {
         let rx = self.installing.as_ref()?;
-        let outcome = match rx.try_recv() {
-            Ok(r) => r,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err("Update interrupted. Check the database folder.".into())
-            }
-            Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(150));
-                return None;
-            }
-        };
-        self.installing = None;
-        match outcome {
-            Ok(path) => {
-                self.checked = path.clone();
-                self.result = Some(Ok(
-                    "Database installed and selected. Reopen any loaded disc to use the update."
-                        .into(),
-                ));
-                Some(path)
-            }
-            Err(e) => {
-                self.result = Some(Err(e));
-                None
+        loop {
+            match rx.try_recv() {
+                Ok(Event::Progress(status)) => self.progress = status,
+                Ok(Event::Finished(path, report)) => {
+                    self.installing = None;
+                    if let Some(p) = &path {
+                        self.checked = p.clone();
+                    }
+                    self.result = Some(Ok(report));
+                    return path;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.installing = None;
+                    self.result =
+                        Some(Err("Update interrupted. Check the database folder.".into()));
+                    return None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(150));
+                    return None;
+                }
             }
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, path: &str) {
+    pub fn show(&mut self, ui: &mut egui::Ui, path: &mut String) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(r) => {
@@ -194,7 +293,7 @@ impl Updates {
                     .last
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
             if ui
-                .add_enabled(ready, egui::Button::new("Check for updates"))
+                .add_enabled(ready, egui::Button::new("Check all languages"))
                 .clicked()
             {
                 self.start(path);
@@ -204,26 +303,37 @@ impl Updates {
             }
             ui.hyperlink_to("FindVUK website ↗", DB_URL);
         });
-        let choice = self.language.get_or_insert_with(|| {
-            LANGS
-                .iter()
-                .position(|(_, name)| {
-                    std::path::Path::new(path)
-                        .ends_with(std::path::Path::new(name).join("keydb.cfg"))
-                })
-                .unwrap_or_default()
-        });
+        let choice = LANGS
+            .iter()
+            .position(|(_, name)| {
+                std::path::Path::new(path).ends_with(std::path::Path::new(name).join("keydb.cfg"))
+            })
+            .unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
-            match target(path, *choice) {
-                Ok(t) if t.managed() => {
-                    ui.label(format!("Collection language: {}", t.language()));
-                }
-                Ok(_) => {
-                    egui::ComboBox::from_id_salt("database-language")
-                        .selected_text(LANGS[*choice].1)
+            match target(path, choice) {
+                Ok(t) => {
+                    let selected = if crate::aacs_pipeline::database(path).as_ref() == Some(&t.file)
+                    {
+                        t.language()
+                    } else {
+                        "Select installed"
+                    };
+                    egui::ComboBox::from_id_salt("installed-language")
+                        .selected_text(selected)
                         .show_ui(ui, |ui| {
-                            for (i, (_, name)) in LANGS.iter().enumerate() {
-                                ui.selectable_value(choice, i, *name);
+                            let mut found = false;
+                            for item in t.editions().into_iter().filter(|item| item.file.is_file())
+                            {
+                                found = true;
+                                if ui
+                                    .selectable_label(selected == item.language(), item.language())
+                                    .clicked()
+                                {
+                                    *path = item.file.to_string_lossy().into_owned();
+                                }
+                            }
+                            if !found {
+                                ui.label("No managed languages installed yet.");
                             }
                         });
                 }
@@ -235,20 +345,20 @@ impl Updates {
             if ui
                 .add_enabled(
                     self.pending.is_none(),
-                    egui::Button::new("Download and install…"),
+                    egui::Button::new("Download and manage languages…"),
                 )
                 .clicked()
             {
                 self.checked = path.to_owned();
-                match target(path, *choice) {
-                    Ok(t) => self.confirm = Some(t),
+                match target(path, choice) {
+                    Ok(t) => self.confirm = Some(Plan::new(t)),
                     Err(e) => self.result = Some(Err(e)),
                 }
             }
         });
         if self.pending.is_some() {
-            ui.label("Checking the publisher’s date…");
-        } else if let Some(r) = self.result.as_ref().filter(|_| self.checked == path) {
+            ui.label("Checking all language archives…");
+        } else if let Some(r) = self.result.as_ref().filter(|_| self.checked == *path) {
             match r {
                 Ok(msg) => ui.label(msg),
                 Err(e) => ui.colored_label(crate::look::pal(ui).warn, e),
@@ -264,7 +374,7 @@ mod tests {
     #[test]
     fn cancel_and_interruption_keep_settings() {
         let mut u = Updates::default();
-        u.confirm = Some(target("", 0).unwrap());
+        u.confirm = Some(Plan::new(target("", 0).unwrap()));
         assert!(u.busy());
         u.cancel_confirmation();
         assert!(!u.busy());
@@ -276,13 +386,29 @@ mod tests {
         assert!(u.result.unwrap().is_err());
     }
     #[test]
+    fn plan_keeps_installed_languages_and_active_choice() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut t = target("", 1).unwrap();
+        t.file = temp.path().join("Norwegian/keydb.cfg");
+        let editions = t.editions();
+        for i in [0, 1, 4] {
+            std::fs::create_dir_all(editions[i].file.parent().unwrap()).unwrap();
+            std::fs::write(&editions[i].file, b"fixture").unwrap();
+        }
+        let plan = Plan::new(t);
+        assert_eq!(plan.active, 1);
+        assert_eq!(plan.selected.iter().filter(|v| **v).count(), 3);
+        assert!(plan.selected[0] && plan.selected[1] && plan.selected[4]);
+    }
+    #[test]
     fn compare_headers() {
         let old =
             local_date("; # AACS keydb.cfg file created on Sunday, 13-Dec-26 22:29:42 UTC\r\n")
                 .unwrap();
-        let current = online_date("LastUpdate: <b>2026-12-14 15:49:05</b>").unwrap();
+        let current = chrono::DateTime::parse_from_rfc2822("Mon, 14 Dec 2026 23:05:40 GMT")
+            .unwrap()
+            .naive_utc();
         assert!(current > old);
-        assert!(online_date("2026-12-14").is_none());
         assert!(local_date("no header").is_none());
     }
 }

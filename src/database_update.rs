@@ -203,6 +203,13 @@ fn commit(dir: &Path, files: Vec<(PathBuf, Vec<u8>, Vec<u8>)>) -> Result<()> {
         .tempdir_in(dir)
         .map_err(|_| "Cannot create backup.")?;
     for (p, old, _) in &files {
+        // Empty old bytes mark a new file. Indexed inputs cannot be empty.
+        if old.is_empty() {
+            if p.try_exists().map_err(|_| "Cannot check new file.")? {
+                return Err("Destination appeared during update.".into());
+            }
+            continue;
+        }
         write(&backup.path().join(p.file_name().unwrap()), old)?;
         if read(p, LIMIT)? != *old {
             return Err("Collection changed during update.".into());
@@ -213,7 +220,11 @@ fn commit(dir: &Path, files: Vec<(PathBuf, Vec<u8>, Vec<u8>)>) -> Result<()> {
         if let Err(e) = write(p, new) {
             let mut restored = true;
             for (path, old, _) in files[..i].iter().rev() {
-                restored &= write(path, old).is_ok();
+                restored &= if old.is_empty() {
+                    fs::remove_file(path).is_ok()
+                } else {
+                    write(path, old).is_ok()
+                };
             }
             return Err(format!(
                 "{e} Rollback completed: {restored}. Backup in {}",
@@ -231,13 +242,75 @@ impl Target {
     pub fn managed(&self) -> bool {
         self.root.is_some()
     }
-    pub fn download(&self) -> Result<String> {
-        let url = format!("{}export/keydb_{}.zip", super::updates::DB_URL, self.code);
-        let zip = super::updates::fetch(&url, 64 * 1024 * 1024)?;
-        self.install(zip)?;
-        Ok(self.file.to_string_lossy().into_owned())
+    pub fn collection(&self) -> PathBuf {
+        self.root
+            .clone()
+            .unwrap_or_else(|| self.file.parent().unwrap().parent().unwrap().to_owned())
     }
-    fn install(&self, zip: Vec<u8>) -> Result<()> {
+    pub fn editions(&self) -> Vec<Self> {
+        let mut base = self.collection();
+        if self.managed() {
+            base.push("Databases");
+        }
+        LANGS
+            .iter()
+            .map(|&(code, name)| Self {
+                file: base.join(name).join("keydb.cfg"),
+                code,
+                root: self.root.clone(),
+            })
+            .collect()
+    }
+    fn url(&self) -> String {
+        format!("{}export/keydb_{}.zip", super::updates::DB_URL, self.code)
+    }
+    fn local(&self) -> Result<NaiveDateTime> {
+        regular(&self.file)?;
+        let mut bytes = Vec::new();
+        fs::File::open(&self.file)
+            .and_then(|f| f.take(2048).read_to_end(&mut bytes))
+            .map_err(|_| "Cannot read database header.")?;
+        date(&bytes)
+    }
+    pub fn remote(&self, agent: &ureq::Agent) -> Result<NaiveDateTime> {
+        let response = agent
+            .head(self.url())
+            .call()
+            .map_err(|_| "Metadata request failed.")?;
+        if response.status().as_u16() != 200 {
+            return Err("Metadata unavailable.".into());
+        }
+        let stamp = response
+            .headers()
+            .get("Last-Modified")
+            .and_then(|v| v.to_str().ok())
+            .ok_or("Missing archive date.")?;
+        chrono::DateTime::parse_from_rfc2822(stamp)
+            .map(|v| v.naive_utc())
+            .map_err(|_| "Unexpected archive date.".into())
+    }
+    pub fn status(&self, remote: Result<NaiveDateTime>) -> String {
+        match (self.file.is_file(), remote) {
+            (_, Err(_)) => "Check failed".into(),
+            (false, Ok(_)) => "Available to install".into(),
+            (true, Ok(date)) => match self.local() {
+                Ok(old) if date > old => format!("Newer archive • {}", date.date()),
+                Ok(_) => "Current".into(),
+                Err(_) => "Local date unknown".into(),
+            },
+        }
+    }
+    pub fn download(&self, agent: &ureq::Agent) -> Result<bool> {
+        if self.file.is_file() {
+            let old = self.local()?;
+            if self.remote(agent).is_ok_and(|stamp| stamp <= old) {
+                return Ok(false);
+            }
+        }
+        let zip = super::updates::fetch(&self.url(), 64 * 1024 * 1024)?;
+        self.install(zip)
+    }
+    fn install(&self, zip: Vec<u8>) -> Result<bool> {
         let data = unpack(&zip)?;
         let stamp = date(&data)?;
         let count = rows(&data)?;
@@ -255,23 +328,30 @@ impl Target {
             .open(dir.join(".update-lock"))
             .map_err(|_| "Cannot open update lock.")?;
         lock.try_lock().map_err(|_| "Another update is running.")?;
-        if self.root.is_none()
-            && !self
-                .file
-                .try_exists()
-                .map_err(|_| "Cannot check destination.")?
-        {
-            return write(&self.file, &data);
-        }
-        let old = read(&self.file, LIMIT)?;
-        if date(&old)? >= stamp {
-            return Err("No newer file for this language. Existing database kept.".into());
-        }
-        if count < rows(&old)? * 9 / 10 {
-            return Err("Too many missing records. Existing database kept.".into());
+        let adding = !self
+            .file
+            .try_exists()
+            .map_err(|_| "Cannot check destination.")?;
+        let old = if adding {
+            Vec::new()
+        } else {
+            read(&self.file, LIMIT)?
+        };
+        if !adding {
+            if date(&old)? >= stamp {
+                return Ok(false);
+            }
+            if count < rows(&old)? * 9 / 10 {
+                return Err("Too many missing records. Existing database kept.".into());
+            }
         }
         let Some(root) = &self.root else {
-            return commit(dir, vec![(self.file.clone(), old, data)]);
+            if adding {
+                write(&self.file, &data)?;
+            } else {
+                commit(dir, vec![(self.file.clone(), old, data)])?;
+            }
+            return Ok(true);
         };
         let index = root.join("Library.json");
         let sums = root.join("SHA256SUMS");
@@ -282,14 +362,56 @@ impl Target {
         if lib.schema != 1 || lib.algorithm != "SHA-256" {
             return Err("Unknown inventory format.".into());
         }
+        let rel = format!("Originals/keydb_{}.zip", self.code);
+        let arch = root.join(&rel);
+        regular(&arch)?;
+        let mut lines =
+            String::from_utf8(manifest.clone()).map_err(|_| "Invalid checksum list.")?;
+        if adding {
+            if lib.records.iter().any(|r| r.code == self.code)
+                || arch.try_exists().map_err(|_| "Cannot check archive.")?
+            {
+                return Err("Incomplete indexed language. Restore it from backup first.".into());
+            }
+            let name = self.language();
+            let path = format!("Databases/{name}/keydb.cfg");
+            let marker = lines
+                .find("  Reference/")
+                .ok_or("Missing reference checksum.")?;
+            let at = lines[..marker].rfind('\n').map_or(0, |pos| pos + 1);
+            lines.insert_str(
+                at,
+                &format!("{}  {path}\n{}  {rel}\n", hash(&[]), hash(&[])),
+            );
+            lib.records.push(Entry {
+                code: self.code.into(),
+                language: name.into(),
+                database: Record {
+                    path,
+                    sha256: hash(&[]),
+                    bytes: 0,
+                    created_utc: None,
+                    disc_rows: None,
+                },
+                original: Archive {
+                    path: rel.clone(),
+                    sha256: hash(&[]),
+                    bytes: 0,
+                },
+            });
+            fs::create_dir_all(self.file.parent().unwrap())
+                .map_err(|_| "Cannot create language folder.")?;
+        }
         let entry = lib
             .records
             .iter_mut()
             .find(|r| r.code == self.code)
             .ok_or("Language missing from index.")?;
-        let rel = format!("Originals/keydb_{}.zip", self.code);
-        let arch = root.join(&rel);
-        let original = read(&arch, LIMIT)?;
+        let original = if adding {
+            Vec::new()
+        } else {
+            read(&arch, LIMIT)?
+        };
         if entry.original.path != rel
             || entry.database.path != format!("Databases/{}/keydb.cfg", entry.language)
             || !LANGS.contains(&(self.code, entry.language.as_str()))
@@ -298,8 +420,7 @@ impl Target {
         {
             return Err("Collection changed. Verify it before updating.".into());
         }
-        let mut lines =
-            String::from_utf8(manifest.clone()).map_err(|_| "Invalid checksum list.")?;
+
         let mut replace = |path: &str, before: &str, after: &str| -> Result<()> {
             let key = format!("{before}  {path}\n");
             if lines.matches(&key).count() != 1 {
@@ -340,7 +461,8 @@ impl Target {
                 (sums, manifest, lines.into_bytes()),
                 (self.file.clone(), old, data),
             ],
-        )
+        )?;
+        Ok(true)
     }
 }
 
@@ -363,6 +485,24 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
     #[test]
+    fn all_editions_use_the_same_collection() {
+        let t = Target {
+            file: PathBuf::from("Downloads/Norwegian/keydb.cfg"),
+            root: None,
+            code: "nor",
+        };
+        let all = t.editions();
+        assert_eq!(all.len(), 16);
+        assert_eq!(all[1].file, t.file);
+        assert_eq!(
+            all.iter()
+                .map(|x| x.code)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            16
+        );
+    }
+    #[test]
     fn first_install_update_backup_and_reject_invalid() {
         let dir = tempfile::tempdir().unwrap();
         let t = Target {
@@ -380,7 +520,7 @@ mod tests {
             packed("keydb.cfg", &old),
             packed("keydb.cfg", &sample(11)),
         ] {
-            assert!(t.install(bad).is_err());
+            assert!(!t.install(bad).unwrap_or(false));
             assert!(fs::read(&t.file).unwrap() == old);
         }
         t.install(packed("keydb.cfg", &new)).unwrap();
@@ -407,6 +547,7 @@ mod tests {
             fs::write(p, bytes).unwrap();
             sums += &format!("{}  {name}\n", hash(bytes));
         }
+        sums += &format!("{}  Reference/test.cfg\n", hash(b"example"));
         let record = Record {
             path: db.into(),
             bytes: old.len(),
@@ -461,5 +602,21 @@ mod tests {
                 .unwrap_or_default(),
             "13-Dec-26 20:00:00 UTC"
         );
+        for item in t
+            .editions()
+            .iter()
+            .filter(|item| matches!(item.code, "ces" | "rus"))
+        {
+            assert!(item.install(update.clone()).unwrap());
+            assert!(!item.install(update.clone()).unwrap());
+            assert!(item.file.is_file());
+        }
+        let bytes = fs::read(root.join("Library.json")).unwrap();
+        let parsed: Library = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.records.len(), 3);
+        let sums = fs::read_to_string(root.join("SHA256SUMS")).unwrap();
+        assert!(sums.contains(&format!("{}  Library.json", hash(&bytes))));
+        assert!(sums.contains("Databases/Czech/keydb.cfg"));
+        assert!(sums.contains("Originals/keydb_rus.zip"));
     }
 }
