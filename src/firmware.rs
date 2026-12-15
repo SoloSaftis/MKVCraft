@@ -400,9 +400,9 @@ pub(crate) fn read_command(mut c: Command, seconds: u64) -> Result<String> {
 
 #[derive(Clone, Debug, Default)]
 pub struct Libre {
-    pub values: [String; 8],
+    pub values: [String; 9],
 }
-pub const LABELS: [&str; 8] = [
+pub const LABELS: [&str; 9] = [
     "Status",
     "Drive platform",
     "Firmware type",
@@ -411,6 +411,7 @@ pub const LABELS: [&str; 8] = [
     "BD raw data read",
     "BD raw metadata read",
     "Unrestricted read speed",
+    "Firmware name",
 ];
 pub(crate) fn parse_info(text: &str) -> Result<Libre> {
     let section = text
@@ -426,7 +427,7 @@ pub(crate) fn parse_info(text: &str) -> Result<Libre> {
             continue;
         };
         let Some(ix) = [
-            "8013", "8001", "8002", "8003", "8005", "8006", "8007", "8009",
+            "8013", "8001", "8002", "8003", "8005", "8006", "8007", "8009", "8015",
         ]
         .iter()
         .position(|c| *c == code) else {

@@ -14,7 +14,7 @@ Windows x64 uses the separately verified MakeMKV diagnostic for live LibreDrive 
 
 ## Working drives
 
-The manual upgrade path has two independent qualification lists. QUALIFIED binds the operating system, bus, installed revision and target digest. UHD_PRESERVATION additionally requires the exact starting and target package digests, operating system and bus with verified UHD and LibreDrive results. Both lists are empty in 0.4.6. The automatic recommendation continues to preserve working drives. No model match, package hash, software simulation or consent can replace physical evidence. The new final warning applies only after all eligibility checks pass.
+The manual upgrade path has two independent qualification lists. QUALIFIED binds the operating system, bus, installed revision and target digest. UHD_PRESERVATION additionally requires the exact starting and target package digests, operating system and bus with verified UHD and LibreDrive results. Both lists are empty in 0.4.7. The automatic recommendation continues to preserve working drives. No model match, package hash, software simulation or consent can replace physical evidence. The new final warning applies only after all eligibility checks pass.
 
 ## Maintainer checks
 

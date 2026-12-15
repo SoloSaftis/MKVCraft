@@ -16,8 +16,8 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 LOCAL = PROJECT.parent / "MKVCraft-internal" / "Local"
 EDITIONS = {
-    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.6"),
-    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.6"),
+    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.7"),
+    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.7"),
 }
 MIB = 1024 * 1024
 
@@ -55,8 +55,10 @@ def check_library():
     print(f"Checked {len(seen)} files against the local index.")
 
 
-def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v042=False, v043=False, v044=False, v045=False):
+def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v042=False, v043=False, v044=False, v045=False, v046=False):
     folder, name, version = EDITIONS[edition]
+    if v046:
+        version = "0.4.6"
     if v045:
         version = "0.4.5"
     if v044:
@@ -165,6 +167,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edition", choices=["both", *EDITIONS], default="both")
     versions = parser.add_mutually_exclusive_group()
+    versions.add_argument("--v046", action="store_true", help="use the 0.4.6 packages")
     versions.add_argument("--v045", action="store_true", help="use the 0.4.5 packages")
     versions.add_argument("--v044", action="store_true", help="use the 0.4.4 packages")
     versions.add_argument("--v043", action="store_true", help="use the 0.4.3 packages")
@@ -201,7 +204,7 @@ def main():
         stage = Path(folder)
         files = []
         for edition in editions:
-            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous, args.v041, args.v042, args.v043, args.v044, args.v045))
+            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous, args.v041, args.v042, args.v043, args.v044, args.v045, args.v046))
         for edition in editions:
             smoke_test(edition, stage)
             if not (args.legacy or args.previous):

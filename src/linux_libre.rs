@@ -2,11 +2,12 @@
 use crate::{firmware, linux_drive, source::Drive};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 // Unmodified bin/amd64/makemkvcon in the publisher's makemkv-bin-2.1.0 archive.
@@ -15,7 +16,23 @@ const HASH: &str = "bad11071a3600d7029276933c96c18b0731318ef6ce770fed7cf36c3c21d
 const SIZE: u64 = 8_131_120;
 const INSTALL: &str = "Install native MakeMKV 2.1.0 for Linux x86-64 with its libraries. No verified makemkvcon was found in /usr/bin or /usr/local/bin.";
 
+// The 2.1.0 helper can crash while enumerating optical drives even though
+// its version probe succeeds. The optional 2.0.0 diagnostic is never bundled.
+const COMPAT_HASH: &str = "ed3d4c7249fe282593ca50a72fabe146689c20f9903f6cbe78a213bdc47f08e8";
+const COMPAT_SIZE: u64 = 8_129_040;
+const ARCHIVE_HASH: &str = "f1265e74875a186efdfbbbec7459a64e969033515e53cbc4d805f0a374f0a124";
+fn compat_path() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .map(|home| home.join(".local/share/MKVCraft/helpers/2.0.0/makemkvcon"))
+}
+
 fn checked_file(path: &Path) -> Option<File> {
+    verified(path, 0, SIZE, HASH)
+}
+
+fn verified(path: &Path, owner: u32, size: u64, hash_hex: &str) -> Option<File> {
     let mut file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -23,27 +40,101 @@ fn checked_file(path: &Path) -> Option<File> {
         .ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file()
-        || meta.uid() != 0
+        || meta.uid() != owner
+        || (owner != 0 && meta.mode() & 0o777 != 0o500)
         || meta.mode() & 0o6022 != 0
         || meta.mode() & 0o111 == 0
-        || meta.len() != SIZE
+        || meta.len() != size
     {
         return None;
     }
     let mut hash = Sha256::new();
-    if std::io::copy(&mut (&mut file).take(SIZE + 1), &mut hash).ok()? != SIZE
-        || hex::encode(hash.finalize()) != HASH
+    if std::io::copy(&mut (&mut file).take(size + 1), &mut hash).ok()? != size
+        || hex::encode(hash.finalize()) != hash_hex
     {
         return None;
     }
     Some(file)
 }
 
-fn helper() -> Result<File, String> {
+fn compat_file(path: &Path) -> Option<File> {
+    verified(path, unsafe { libc::geteuid() }, COMPAT_SIZE, COMPAT_HASH)
+}
+
+fn extract_compat(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if hex::encode(Sha256::digest(bytes)) != ARCHIVE_HASH {
+        return Err(
+            "Expected the original MakeMKV 2.0.0 Linux binary archive. SHA-256 mismatch.".into(),
+        );
+    }
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes).take(128 << 20));
+    let err = "Cannot read the compatibility helper.";
+    for entry in tar.entries().map_err(|_| err)? {
+        let mut entry = entry.map_err(|_| err)?;
+        if entry.path_bytes().as_ref() != b"makemkv-bin-2.0.0/bin/amd64/makemkvcon" {
+            continue;
+        }
+        if !entry.header().entry_type().is_file() || entry.size() != COMPAT_SIZE {
+            return Err(err.into());
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).map_err(|_| err)?;
+        if data.len() as u64 != COMPAT_SIZE || hex::encode(Sha256::digest(&data)) != COMPAT_HASH {
+            return Err(err.into());
+        }
+        return Ok(data);
+    }
+    Err(err.into())
+}
+
+pub fn install_compat(archive: &Path) -> Result<(), String> {
+    system_helper()?;
+    let bytes = extract_compat(&firmware::bounded(archive, 32 << 20)?)?;
+    let dest = compat_path().ok_or("Missing absolute home directory.")?;
+    let parent = dest.parent().unwrap();
+    let err = "Cannot install the compatibility diagnostic. Check the private helper folder.";
+    fs::create_dir_all(parent).map_err(|_| err)?;
+    if parent.canonicalize().map_err(|_| err)? != parent {
+        return Err("Linked helper folder refused.".into());
+    }
+    if dest.try_exists().map_err(|_| err)? {
+        let file =
+            compat_file(&dest).ok_or("An unverified file exists. Nothing was overwritten.")?;
+        return version(&file);
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| err)?;
+    tmp.write_all(&bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|_| err)?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o500))
+        .map_err(|_| err)?;
+    let path = tmp.into_temp_path();
+    let file = compat_file(&path).ok_or(err)?;
+    version(&file)?;
+    path.persist_noclobber(dest).map_err(|_| err)?;
+    Ok(())
+}
+
+fn system_helper() -> Result<File, String> {
     ["/usr/bin/makemkvcon", "/usr/local/bin/makemkvcon"]
         .iter()
         .find_map(|path| checked_file(Path::new(path)))
         .ok_or_else(|| INSTALL.into())
+}
+
+fn helper() -> Result<(File, &'static str), String> {
+    let system = system_helper()?;
+    if let Some(path) = compat_path() {
+        if path.symlink_metadata().is_ok() {
+            return compat_file(&path)
+                .map(|f| (f, "2.0.0 compatibility"))
+                .ok_or_else(|| {
+                    "Compatibility helper verification failed. Restore the original file.".into()
+                });
+        }
+    }
+    Ok((system, "2.1.0"))
 }
 
 fn command(file: &File) -> Command {
@@ -64,9 +155,14 @@ fn command(file: &File) -> Command {
 }
 
 /// Check the installed program and shared libraries without opening a device.
-pub fn check_helper() -> Result<(), String> {
-    let file = helper()?;
-    let mut c = command(&file);
+pub fn check_helper() -> Result<&'static str, String> {
+    let (file, selected) = helper()?;
+    version(&file)?;
+    Ok(selected)
+}
+
+fn version(file: &File) -> Result<(), String> {
+    let mut c = command(file);
     c.arg("--version");
     let version = firmware::read_command(c, 15)
         .map_err(|e| format!("Check MakeMKV's native libraries. {e}"))?;
@@ -139,9 +235,11 @@ fn verify_device(d: &Drive) -> Result<(), String> {
 
 pub fn libre(d: &Drive) -> Result<firmware::Libre, String> {
     verify_device(d)?;
-    let file = helper()?;
+    let (file, selected) = helper()?;
     let raw = firmware::read_command(device_command(&file, &d.letter)?, 15).map_err(|e| {
-        format!("Linux drive check failed. Check MakeMKV libraries and optical device access. {e}")
+        if selected=="2.1.0" && e.contains("SIGSEGV"){
+            "MakeMKV 2.1.0 crashed during the read-only query. Install the verified 2.0.0 diagnostic with --install-libredrive-helper and the original Linux archive. See docs/LINUX.md.".to_string()
+        }else{format!("MakeMKV {selected} drive check failed. {e}")}
     })?;
     verify_device(d)?;
     parse(&raw, &d.info.firmware)
@@ -154,6 +252,21 @@ mod tests {
     const REPORT: &str = "[Drive Specific SDF] Embedded Info Strings:\n8000:LibreDrive Information\n8013:Status\n8105:Enabled\n8001:Drive platform\n:RS8F01\n8003:Firmware version\n:1.01/ID72\n8006:BD raw data read\n8100:Yes\n";
     const IDENTIFICATION: &str = "[Identification SDF] Embedded Info Strings:\n8000:LibreDrive Information\n8013:Status\n8102:Possible, not yet enabled\n";
 
+    #[test]
+    fn reject_modified_compatibility_inputs() {
+        assert!(extract_compat(b"not a publisher archive").is_err());
+        let f = tempfile::NamedTempFile::new().unwrap();
+        assert!(compat_file(f.path()).is_none());
+        assert!(compat_file(Path::new("/usr/bin/true")).is_none());
+    }
+    #[test]
+    fn firmware_name_does_not_replace_model_or_revision() {
+        let input = REPORT.replace("8003:", "8015:Firmware name\n:PIONEER BDR-212T\n8003:");
+        let report = parse(&input, "1.01").unwrap();
+        assert_eq!(report.values[8], "PIONEER BDR-212T");
+        assert_eq!(report.values[3], "1.01/ID72");
+        assert_eq!(report.values[5], "Yes");
+    }
     #[test]
     fn require_current_unambiguous_report() {
         for raw in [

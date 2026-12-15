@@ -128,6 +128,7 @@ pub struct App {
     settings_tab: SettingsTab,
     draft: Settings,
     show_about: bool,
+    notices: Notices,
     mcp_setup: crate::mcp_setup::Setup,
     benchmark: Arc<std::sync::Mutex<crate::benchmark_ui::Panel>>,
     chat: Arc<std::sync::Mutex<crate::ai_ui::Chat>>,
@@ -262,6 +263,7 @@ impl App {
             resume_chat: false,
             settings_tab: SettingsTab::Video,
             show_about: false,
+            notices: Notices::default(),
             mcp_setup: Default::default(),
             benchmark: Default::default(),
             chat: Default::default(),
@@ -303,6 +305,10 @@ impl App {
             }
             Some("chat") => app.chat.lock().unwrap().launch(&ctx),
             Some("firmware") => app.tools.open = true,
+            Some("notices") => {
+                app.show_about = true;
+                app.notices.open = true;
+            }
             Some("about") => app.show_about = true,
             Some("mcp") => app.mcp_setup.open = true,
             Some("progress") if app.screenshot.is_some() => app.job = Some(stand_in_job()),
@@ -2349,6 +2355,14 @@ impl App {
             let mut open = true;
             egui::Modal::new(egui::Id::unique("about")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
                 let p = pal(ui);
+                if self.notices.open {
+                    ui.set_width((ctx.content_rect().width() - 72.).clamp(240., 760.));
+                    if look::dialog_header(ui, "Third-party notices") {
+                        open = false;
+                    }
+                    self.notices.show(ui);
+                    return;
+                }
                 ui.set_width(440.0);
                 if look::dialog_header(ui, "About") {
                     open = false;
@@ -2360,17 +2374,12 @@ impl App {
                 ui.add_space(4.0);
                 let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
                 ui.label(RichText::new(format!("{bits}  ·  Disc keys are supplied separately.")).color(p.muted).size(12.0));
-                ui.collapsing("Third-party notices", |ui| {
-                    static LINES: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
-                    let lines = LINES.get_or_init(|| concat!(include_str!("../firmware/LICENSE.txt"), "\n", include_str!("../THIRD-PARTY.txt")).lines().collect());
-                    egui::ScrollArea::both().max_height(210.).show_rows(ui, ui.text_style_height(&egui::TextStyle::Monospace), lines.len(), |ui, range| {
-                        for line in &lines[range] {
-                            ui.add(egui::Label::new(RichText::new(*line).monospace()).extend());
-                        }
-                    });
-                });
+                if ui.button("Third-party notices").clicked() {
+                    self.notices = Notices { open: true, ..Default::default() };
+                }
             });
             self.show_about = open && !dialog_escape(ctx);
+            self.notices.open &= self.show_about;
         }
         if let Some((title, body)) = self.message.clone() {
             let mut close = false;
@@ -2778,4 +2787,135 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.walk_input(raw_input);
     }
+}
+
+#[derive(Default)]
+struct Notices {
+    open: bool,
+    query: String,
+    selected: Option<usize>,
+}
+
+impl Notices {
+    fn sections() -> &'static Vec<(&'static str, &'static str)> {
+        static SECTIONS: std::sync::OnceLock<Vec<(&str, &str)>> = std::sync::OnceLock::new();
+        SECTIONS.get_or_init(|| {
+            let mut entries = vec![(
+                "Firmware catalogue · MIT License",
+                include_str!("../firmware/LICENSE.txt"),
+            )];
+            static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let normalized =
+                SOURCE.get_or_init(|| include_str!("../THIRD-PARTY.txt").replace("\r\n", "\n"));
+            let mut licenses = normalized
+                .split("\n---------------------------------------------------------------\n");
+            let intro = licenses.next().unwrap();
+            let (credits, inventory) =
+                intro.split_at(intro.find("\n\nab_glyph ").unwrap_or(intro.len()));
+            entries.insert(
+                0,
+                ("Project credits · Craft Anything and contributors", credits),
+            );
+            if !inventory.is_empty() {
+                entries.push(("Dependency inventory · Versions and licenses", inventory));
+            }
+            for text in licenses {
+                let names = text.split_once("\n\n").map_or(text, |(names, _)| names);
+                entries.push((names, text));
+            }
+            entries
+        })
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let sections = Self::sections();
+        let height = (ui.ctx().content_rect().height() - 200.0).clamp(100.0, 550.0);
+        if let Some(i) = self.selected {
+            if ui.button("Back to notices").clicked() {
+                self.selected = None;
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt(("license", i))
+                .max_height(height)
+                .min_scrolled_height(height)
+                .show(ui, |ui| {
+                    let (title, text) = sections[i];
+                    ui.add(egui::Label::new(RichText::new(title).strong().size(16.0)).wrap());
+                    ui.add_space(8.);
+                    let body = text.strip_prefix(title).unwrap_or(text).trim_start();
+                    for paragraph in body.split("\n\n") {
+                        ui.add(
+                            egui::Label::new(RichText::new(paragraph).size(15.0))
+                                .wrap()
+                                .selectable(true),
+                        );
+                        ui.add_space(6.);
+                    }
+                });
+        } else {
+            let changed = ui
+                .horizontal(|ui| {
+                    if ui.button("Back to About").clicked() {
+                        self.open = false;
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("Find a component or license")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                })
+                .inner;
+            ui.separator();
+            let query = self.query.trim().to_lowercase();
+            let mut scroll = egui::ScrollArea::vertical()
+                .id_salt("notices")
+                .max_height(height)
+                .min_scrolled_height(height);
+            if changed {
+                scroll = scroll.vertical_scroll_offset(0.0);
+            }
+            scroll.show(ui, |ui| {
+                let mut found = false;
+                for (i, (names, _)) in sections.iter().enumerate() {
+                    for name in names
+                        .lines()
+                        .filter(|name| name.to_lowercase().contains(&query))
+                    {
+                        found = true;
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(name).size(15.))
+                                    .wrap()
+                                    .frame(false),
+                            )
+                            .clicked()
+                        {
+                            self.selected = Some(i);
+                        }
+                        ui.separator();
+                    }
+                }
+                if !found {
+                    ui.label("No matches. Try a shorter name or clear the search.");
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn notice_reader_retains_all_license_sections() {
+    let sections = Notices::sections();
+    let source = include_str!("../THIRD-PARTY.txt").replace("\r\n", "\n");
+    let mut original =
+        source.split("\n---------------------------------------------------------------\n");
+    assert_eq!(
+        sections[0].1.to_owned() + sections[2].1,
+        original.next().unwrap()
+    );
+    assert_eq!(sections[1].1, include_str!("../firmware/LICENSE.txt"));
+    assert!(sections[3..].iter().all(|(names, _)| !names.is_empty()));
+    assert!(sections[3..].iter().map(|(_, body)| *body).eq(original));
 }
