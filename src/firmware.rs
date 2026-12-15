@@ -1598,7 +1598,9 @@ mod tests {
     #[test]
     fn pioneer_preview_rejects_changed_evidence() {
         let (mut d, _, mut r) = example();
-        d.letter = "/dev/sr0".into();
+        if cfg!(target_os = "linux") {
+            d.letter = "/dev/sr0".into();
+        }
         d.info.firmware = "1.01".into();
         let image = catalog()
             .find(|i| i.model == "BDR-S12JX" && i.revision == "1.05")
