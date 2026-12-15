@@ -373,8 +373,10 @@ mod tests {
     use super::*;
     #[test]
     fn cancel_and_interruption_keep_settings() {
-        let mut u = Updates::default();
-        u.confirm = Some(Plan::new(target("", 0).unwrap()));
+        let mut u = Updates {
+            confirm: Some(Plan::new(target("", 0).unwrap())),
+            ..Default::default()
+        };
         assert!(u.busy());
         u.cancel_confirmation();
         assert!(!u.busy());

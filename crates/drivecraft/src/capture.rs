@@ -136,7 +136,12 @@ pub(crate) fn mtk_backup(
     .ok_or_else(|| bad("No exact factory match. Use dump for a diagnostic copy."))
 }
 
-fn region(port: &mut Port<'_>, address: u32, size: usize) -> io::Result<Vec<u8>> {
+fn region(
+    port: &mut Port<'_>,
+    address: u32,
+    size: usize,
+    component: pi::Component,
+) -> io::Result<Vec<u8>> {
     if size == 0 || size > 0x1000000 || address as usize + size > 0x1000000 {
         return Err(bad("Invalid device memory range"));
     }
@@ -147,6 +152,12 @@ fn region(port: &mut Port<'_>, address: u32, size: usize) -> io::Result<Vec<u8>>
         if n != chunk.len() {
             return Err(bad("Short Pioneer firmware read"));
         }
+        crate::progress::bytes(pi::Progress::bytes(
+            pi::Phase::Reading,
+            component,
+            index * 0x8000 + n,
+            size,
+        ));
     }
     Ok(buf)
 }
@@ -155,15 +166,20 @@ pub(crate) fn pioneer_read(
     port: &mut Port<'_>,
     id: &pi::Identity,
 ) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let kernel = region(port, pe::KERNEL_BASE, pe::KERNEL_LEN)?;
+    let kernel = region(port, pe::KERNEL_BASE, pe::KERNEL_LEN, pi::Component::Kernel)?;
     if kernel[0x1000..0x1008] != id.vendor_bytes()[16..24] {
         return Err(bad("Captured kernel does not match the drive platform"));
     }
     let layout = pe::NormalLayout::from_kernel(&kernel, pe::KERNEL_BASE).map_err(error)?;
     let prefix = layout.header_region();
-    let head = region(port, prefix.address(), prefix.length())?;
+    let head = region(
+        port,
+        prefix.address(),
+        prefix.length(),
+        pi::Component::Firmware,
+    )?;
     let range = layout.resolve(&head).map_err(error)?;
-    let normal = region(port, range.address(), range.length())?;
+    let normal = region(port, range.address(), range.length(), pi::Component::Normal)?;
     layout.validate(&normal).map_err(error)?;
     Ok((kernel, normal))
 }

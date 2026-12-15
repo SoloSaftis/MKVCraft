@@ -47,24 +47,95 @@ pub(crate) fn list() -> io::Result<Vec<String>> {
     }
     Ok(found.into_values().collect())
 }
-pub(super) fn open(name: &str, exclusive: bool) -> io::Result<File> {
+// Linux filters vendor-specific reads through sr block nodes. Resolve
+// exactly one generic interface for the same SCSI device, never by index.
+fn generic_peer(node: &Path) -> io::Result<PathBuf> {
+    let device = node.join("device").canonicalize()?;
+    let mut entries = fs::read_dir(device.join("scsi_generic"))?;
+    let name = entries
+        .next()
+        .ok_or_else(|| bad("Missing optical SG interface"))??
+        .file_name();
+    if entries.next().is_some() {
+        return Err(bad("Ambiguous optical SG interface"));
+    }
+    let path = Path::new("/dev").join(name);
+    let sg = sys(path.to_str().ok_or_else(|| bad("Invalid SG name"))?)?;
+    if sg.join("device").canonicalize()? != device {
+        return Err(bad("SG interface differs from selected drive"));
+    }
+    Ok(path)
+}
+
+pub(super) fn open(
+    name: &str,
+    exclusive: bool,
+    vendor_access: bool,
+) -> io::Result<(File, Option<File>)> {
     let node = sys(name)?;
     if fs::read_to_string(node.join("device/type"))?.trim() != "5" {
         return Err(bad("Expected an optical device"));
     }
+    let identity = node.join("device").canonicalize()?;
+    if exclusive {
+        let bridge = identity
+            .ancestors()
+            .find(|p| p.join("idVendor").exists())
+            .ok_or_else(|| bad("Experimental USB bridge missing"))?;
+        if !name.starts_with("/dev/sr")
+            || !vendor_access
+            || fs::read_to_string(bridge.join("idVendor"))?.trim() != "152d"
+            || fs::read_to_string(bridge.join("idProduct"))?.trim() != "0578"
+            || fs::read_to_string(bridge.join("bcdDevice"))?.trim() != "0415"
+        {
+            return Err(bad("Unverified USB bridge or version."));
+        }
+    }
+    let peer = if vendor_access && name.starts_with("/dev/sr") {
+        Some(generic_peer(&node)?)
+    } else {
+        None
+    };
+    // Keep the selected block node exclusively claimed for the entire
+    // transaction while using the same generic peer as the preview.
+    let claim = if exclusive && peer.is_some() {
+        Some(open_checked(name, true, true, &identity)?)
+    } else {
+        None
+    };
+    let name = peer.as_ref().and_then(|p| p.to_str()).unwrap_or(name);
+    Ok((
+        open_checked(name, exclusive, vendor_access, &identity)?,
+        claim,
+    ))
+}
+
+fn open_checked(
+    name: &str,
+    exclusive: bool,
+    vendor_access: bool,
+    identity: &Path,
+) -> io::Result<File> {
+    let selected = sys(name)?;
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | if exclusive { libc::O_EXCL } else { 0 };
     let file = File::options()
         .read(true)
-        .write(exclusive)
+        // SG_IO requires a read/write descriptor for vendor-specific reads.
+        // Only an executing update can send payloads. Backup and preview
+        // retain both independent output checks in Port and Native.
+        .write(exclusive || vendor_access)
         .custom_flags(flags)
         .open(name)?;
     let meta = file.metadata()?;
     let id = meta.rdev();
     let expected = format!("{}:{}", libc::major(id), libc::minor(id));
     if !(meta.file_type().is_block_device() || meta.file_type().is_char_device())
-        || fs::read_to_string(node.join("dev"))?.trim() != expected
+        || fs::read_to_string(selected.join("dev"))?.trim() != expected
     {
         return Err(bad("Device node differs from sysfs"));
+    }
+    if selected.join("device").canonicalize()? != identity {
+        return Err(bad("Optical device changed while opening"));
     }
     if exclusive {
         file.try_lock()

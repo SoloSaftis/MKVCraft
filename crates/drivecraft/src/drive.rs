@@ -175,6 +175,9 @@ impl<'a> Runtime<'a> {
     }
 }
 impl pi::drive::UpdateRuntime for Runtime<'_> {
+    fn operation_progress(&mut self, p: pi::Progress) {
+        crate::progress::bytes(p);
+    }
     fn elapsed(&self) -> Duration {
         self.start.elapsed()
     }
@@ -198,6 +201,12 @@ impl mt::drive::ExecutionRuntime<io::Error> for Runtime<'_> {
         std::thread::sleep(d)
     }
     fn progress(&mut self, n: usize, total: usize) {
+        crate::progress::bytes(pi::Progress::bytes(
+            pi::Phase::Writing,
+            pi::Component::Firmware,
+            n,
+            total,
+        ));
         let _ = writeln!(self.log, "MediaTek: {n}/{total}");
     }
     fn recovery_entry_failed(&mut self, e: &mt::drive::Error<io::Error>) {

@@ -4,7 +4,7 @@
 
 ## Choose one application package
 
-Open [v0.4.7 for Linux and Windows portable](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.7). The [older Windows MSI installers](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.2) are for 0.4.2 and lack the database updater. Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
+Open [v0.4.8 for Linux and Windows portable](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.8). The [older Windows MSI installers](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.2) are for 0.4.2 and lack the database updater. Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
 
 | Computer | Package | How to start |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ The packages are unsigned. Check the GitHub owner and release tag first. Compare
 **Windows PowerShell** in your download directory, substituting the downloaded filename
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-Public-0.4.7-Windows-x64-Portable.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-Public-0.4.8-Windows-x64-Portable.zip
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 

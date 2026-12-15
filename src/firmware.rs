@@ -402,6 +402,16 @@ pub(crate) fn read_command(mut c: Command, seconds: u64) -> Result<String> {
 pub struct Libre {
     pub values: [String; 9],
 }
+impl Libre {
+    pub fn live_revision<'a>(&'a self, d: &'a Drive) -> &'a str {
+        self.values[3]
+            .split('/')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&d.info.firmware)
+    }
+}
 pub const LABELS: [&str; 9] = [
     "Status",
     "Drive platform",
@@ -463,6 +473,12 @@ pub fn libre(d: &Drive) -> Result<Libre> {
 }
 
 pub fn compatible(d: &Drive, i: Image, report: &Libre) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if crate::linux_drive::optical_name(&d.letter) && !qualified(d, i) {
+        return Err(
+            "No verified Linux update and recovery record for this drive and USB adapter.".into(),
+        );
+    }
     if !preservation_approved(d, i, report) {
         change_needed(d, report)?;
     }
@@ -476,8 +492,14 @@ fn check_identity(d: &Drive, i: Image, report: &Libre) -> Result<()> {
     if d.disc_present() {
         return Err("Remove the disc and close the empty tray first.".into());
     }
-    if !matches!(d.letter.as_bytes(), [b'A'..=b'Z', b':']) {
-        return Err("Invalid drive letter.".into());
+    check_fields(d, i, report)
+}
+fn check_fields(d: &Drive, i: Image, report: &Libre) -> Result<()> {
+    let valid_selector = matches!(d.letter.as_bytes(), [b'A'..=b'Z', b':']);
+    #[cfg(target_os = "linux")]
+    let valid_selector = valid_selector || crate::linux_drive::optical_name(&d.letter);
+    if !valid_selector {
+        return Err("Invalid drive selector.".into());
     }
     if d.info.serial.trim().is_empty()
         || d.info.firmware.is_empty()
@@ -527,7 +549,15 @@ fn check_identity(d: &Drive, i: Image, report: &Libre) -> Result<()> {
 }
 
 pub fn can_capture(d: &Drive) -> bool {
-    !d.disc_present()
+    // Linux may retain the previous sector count after removal. Allow a
+    // status query in this ambiguous case. same_drive requires CDS_NO_DISC.
+    let candidate = !d.disc_present();
+    #[cfg(target_os = "linux")]
+    let candidate = candidate
+        || (!d.has_disc
+            && d.media == source::Media::Other(0)
+            && crate::linux_drive::optical_name(&d.letter));
+    candidate
         && !d.info.serial.trim().is_empty()
         && !d.info.firmware.trim().is_empty()
         && d.info.reads_known
@@ -545,7 +575,31 @@ fn same_drive(d: &Drive) -> Result<()> {
             "Cannot verify the selected drive and empty tray. Refresh and check the drive.".into(),
         );
     }
+    #[cfg(target_os = "linux")]
+    crate::linux_drive::verify_empty(&d.letter)?;
     Ok(())
+}
+
+fn current_reference(d: &Drive, root: &Path) -> Result<tempfile::TempDir> {
+    let snapshot = tempfile::Builder::new()
+        .prefix("reference-")
+        .tempdir_in(root)
+        .map_err(|e| e.to_string())?;
+    for i in catalog().filter(|i| matches_drive(*i, d) && i.revision == d.info.firmware) {
+        if let Some(matched) = bundled().find(|b| b.hash == i.hash) {
+            if digest(matched.data) != i.hash {
+                return Err("Invalid embedded reference.".into());
+            }
+            create(&snapshot.path().join(i.name), matched.data)?;
+        } else if root.join(i.name).is_file() {
+            let bytes = bounded(&root.join(i.name), MAX)?;
+            if digest(&bytes) != i.hash {
+                return Err("Changed original reference.".into());
+            }
+            create(&snapshot.path().join(i.name), &bytes)?;
+        }
+    }
+    Ok(snapshot)
 }
 
 /// This route has no mode argument. It only opens a read port and captures
@@ -561,18 +615,7 @@ pub fn capture_current(d: &Drive, parent: &Path) -> Result<String> {
     if crate::rip::free_space(parent).is_none_or(|n| n < 64 << 20) {
         return Err("Need at least 64 MiB for a backup.".into());
     }
-    let snapshot = tempfile::Builder::new()
-        .prefix("reference-")
-        .tempdir_in(root)
-        .map_err(|e| e.to_string())?;
-    for i in catalog().filter(|i| matches_drive(*i, d) && i.revision == d.info.firmware) {
-        if let Some(matched) = bundled().find(|b| b.hash == i.hash) {
-            if digest(matched.data) != i.hash {
-                return Err("Invalid embedded reference.".into());
-            }
-            create(&snapshot.path().join(i.name), matched.data)?;
-        }
-    }
+    let snapshot = current_reference(d, &root)?;
     let folder = tempfile::Builder::new()
         .prefix("MKVCraft-backup-")
         .tempdir_in(parent)
@@ -638,7 +681,7 @@ fn authorized_read_only_backup() {
                 && catalog().any(|i| i.model == model && matches_drive(i, d))
         })
         .expect("expected optical drive unavailable");
-    assert!(can_capture(&d));
+    same_drive(&d).unwrap();
     let status = libre(&d).unwrap();
     assert_eq!(status.values[0], "Enabled");
     let answer = capture_current(&d, &parent).unwrap();
@@ -650,6 +693,57 @@ fn authorized_read_only_backup() {
         "{} {}. LibreDrive enabled before and after. {answer}",
         model, revision
     );
+}
+
+// An identified transport may preview. Only the observed bridge may write.
+fn linux_selector(d: &Drive) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_drive::optical_name(&d.letter)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = d;
+        false
+    }
+}
+pub fn observed_bridge(d: &Drive) -> bool {
+    linux_selector(d) && qualification_connection(d).as_deref() == Some("USB:152d:0578:0415")
+}
+fn trial_hardware(d: &Drive, i: Image, connection: Option<&str>) -> bool {
+    cfg!(target_os = "linux")
+        && linux_selector(d)
+        && connection.is_some()
+        && !d.info.serial.trim().is_empty()
+        && d.info.firmware == "1.01"
+        && matches_drive(i, d)
+        && i.model == "BDR-S12JX"
+        && i.revision == "1.05"
+        && i.hash == "dc73129673f35bbc9f0e1be99d78a0405ebdb1d8a4bef60015b199dc6d76354d"
+        && i.destination == "ID72"
+        && i.platform == "RS8F01"
+        && i.oem
+        && !d.has_disc
+        && matches!(d.media, source::Media::Unknown | source::Media::Other(0))
+        && catalog().any(|x| x == i)
+}
+fn trial_device(d: &Drive, i: Image) -> bool {
+    trial_hardware(d, i, qualification_connection(d).as_deref())
+}
+fn trial_report(d: &Drive, i: Image, r: &Libre) -> bool {
+    r.values[0] == "Enabled"
+        && r.values[1] == "RS8F01"
+        && r.values[2] == "Original (unpatched)"
+        && r.values[3] == "1.01/ID72"
+        && r.values[5] == "Yes"
+        && r.values[6] == "Yes"
+        && r.values[8] == "PIONEER BDR-212T"
+        && check_fields(d, i, r).is_ok()
+}
+pub fn trial_target(d: &Drive, r: &Libre) -> Option<Image> {
+    higher_revisions(d)
+        .into_iter()
+        .find(|i| trial_report(d, *i, r) && trial_device(d, *i))
 }
 
 fn validate_drive(expected: &Drive, image: Image) -> Result<()> {
@@ -666,6 +760,19 @@ fn validate_drive(expected: &Drive, image: Image) -> Result<()> {
             != 1
     {
         return Err("Drive or media changed. Start the checks again.".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_drive::verify_empty(&current.letter)?;
+        if crate::linux_drive::firmware_connection(current).is_none() {
+            return Err("Cannot verify the Linux drive connection.".into());
+        }
+    }
+    if trial_device(current, image) {
+        if !trial_report(current, image, &libre(current)?) {
+            return Err("Live Pioneer 1.01 identity or LibreDrive status changed.".into());
+        }
+        return Ok(());
     }
     if current.disc_present() {
         return Err("Remove the disc and close the empty tray.".into());
@@ -711,7 +818,7 @@ fn session_lock() -> Result<(File, PathBuf)> {
     Ok((lock, root))
 }
 #[cfg(windows)]
-fn require_power() -> Result<()> {
+fn require_power(_manual: bool) -> Result<()> {
     #[repr(C)]
     #[derive(Default)]
     struct PowerStatus {
@@ -733,9 +840,13 @@ fn require_power() -> Result<()> {
     }
     Ok(())
 }
-#[cfg(not(windows))]
-fn require_power() -> Result<()> {
-    Err("Flashing requires Windows x64.".into())
+#[cfg(target_os = "linux")]
+fn require_power(manual: bool) -> Result<()> {
+    crate::linux_drive::mains()?.require(manual)
+}
+#[cfg(not(any(target_os = "linux", windows)))]
+fn require_power(_manual: bool) -> Result<()> {
+    Err("No power verification for this platform.".into())
 }
 
 /// A firmware source is always bound to a particular reviewed catalogue entry.
@@ -804,10 +915,6 @@ pub fn check_file(path: &Path) -> Result<Image> {
 /// Choose the smallest reviewed forward revision. Never break a tie by filename.
 pub fn automatic_target(drive: &Drive, report: &Libre) -> Result<Image> {
     change_needed(drive, report)?;
-    #[cfg(target_os = "linux")]
-    if crate::linux_drive::optical_name(&drive.letter) {
-        return Err("Linux live verification is read-only. Keep the installed firmware.".into());
-    }
     let mut matches: Vec<_> = catalog()
         .filter(|i| compatible(drive, *i, report).is_ok())
         .collect();
@@ -825,13 +932,28 @@ pub fn automatic_target(drive: &Drive, report: &Libre) -> Result<Image> {
 // Bind approval to the OS, bus, exact current revision and entire target package, including destination.
 const QUALIFIED: &[(&str, &str, &str, &str)] = &[];
 
+#[cfg(any(target_os = "linux", test))]
 fn qualified(d: &Drive, image: Image) -> bool {
-    QUALIFIED.contains(&(
-        std::env::consts::OS,
-        &d.info.bus,
-        &d.info.firmware,
-        image.hash,
-    ))
+    !QUALIFIED.is_empty()
+        && qualification_connection(d).is_some_and(|connection| {
+            QUALIFIED.contains(&(
+                std::env::consts::OS,
+                connection.as_str(),
+                &d.info.firmware,
+                image.hash,
+            ))
+        })
+}
+
+fn qualification_connection(d: &Drive) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_drive::firmware_connection(d)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Some(d.info.bus.clone())
+    }
 }
 
 // Preservation is a separate, stricter qualification. A listed target or
@@ -840,8 +962,18 @@ fn qualified(d: &Drive, image: Image) -> bool {
 // exact transition, plus the existing platform/bus recovery qualification.
 const UHD_PRESERVATION: &[(&str, &str, &str, &str)] = &[];
 fn preservation_approved(d: &Drive, i: Image, r: &Libre) -> bool {
-    qualified(d, i)
-        && r.values[0].eq_ignore_ascii_case("enabled")
+    if UHD_PRESERVATION.is_empty() {
+        return false;
+    }
+    let Some(connection) = qualification_connection(d) else {
+        return false;
+    };
+    QUALIFIED.contains(&(
+        std::env::consts::OS,
+        connection.as_str(),
+        &d.info.firmware,
+        i.hash,
+    )) && r.values[0].eq_ignore_ascii_case("enabled")
         && r.values[5] == "Yes"
         && r.values[6] == "Yes"
         && catalog().any(|current| {
@@ -851,7 +983,7 @@ fn preservation_approved(d: &Drive, i: Image, r: &Libre) -> bool {
                 && current.destination == i.destination
                 && UHD_PRESERVATION.contains(&(
                     std::env::consts::OS,
-                    &d.info.bus,
+                    connection.as_str(),
                     current.hash,
                     i.hash,
                 ))
@@ -883,6 +1015,7 @@ pub fn manual_upgrade(d: &Drive, r: &Libre) -> Option<Image> {
 }
 
 pub struct Plan {
+    backend: drivecraft::Backend,
     drive: Drive,
     start: Instant,
     staging: tempfile::TempDir,
@@ -890,8 +1023,16 @@ pub struct Plan {
     pub preview: String,
 }
 
-fn run_native(op: drivecraft::Operation) -> Result<String> {
-    let outcome = drivecraft::Backend::new()
+fn run_native(
+    backend: &drivecraft::Backend,
+    d: &Drive,
+    dir: &Path,
+    op: drivecraft::Operation,
+) -> Result<String> {
+    let snapshot = current_reference(d, dir)?;
+    let outcome = backend
+        .clone()
+        .with_firmware_directory(snapshot.path())
         .run(&op)
         .map_err(|e| e.to_string())?;
     checked_output(outcome)
@@ -938,8 +1079,10 @@ impl Plan {
     pub fn valid(&self, drive: Option<&Drive>) -> bool {
         drive == Some(&self.drive) && self.start.elapsed() < Duration::from_secs(300)
     }
-    pub fn qualified(&self) -> bool {
-        qualified(&self.drive, self.image)
+    pub fn can_confirm(&self) -> bool {
+        self.backend.preview_id().is_some()
+            && observed_bridge(&self.drive)
+            && trial_device(&self.drive, self.image)
     }
     pub fn transition(&self) -> String {
         format!(
@@ -953,6 +1096,10 @@ impl Plan {
     pub fn prepare(drive: Drive, selection: Selection) -> Result<Self> {
         let _guard = DEVICE.lock().map_err(|_| "Drive busy.")?;
         self_test()?;
+        let folder = match &selection {
+            Selection::File(path, _) => path.parent().map(Path::to_owned),
+            _ => None,
+        };
         let (image, data) = selection.read()?;
         validate_drive(&drive, image)?;
         let (_lock, root) = session_lock()?;
@@ -963,14 +1110,29 @@ impl Plan {
             .prefix("update-")
             .tempdir_in(&root)
             .map_err(|e| e.to_string())?;
+        if let Some(folder) = folder.filter(|_| trial_device(&drive, image)) {
+            let source = catalog()
+                .find(|i| {
+                    i.hash == "3b608dbf76e7c07b42f168664fcad22a27eddbc9038d2d96be8173814fe20291"
+                })
+                .ok_or("Missing reviewed original.")?;
+            let bytes = bounded(&folder.join(source.name), MAX)
+                .map_err(|_| format!("Place {} alongside the 1.05 package.", source.name))?;
+            if digest(&bytes) != source.hash {
+                return Err("Incorrect 1.01 reference.".into());
+            }
+            create(&staging.path().join(source.name), &bytes)?;
+        }
         let input = staging.path().join("target.tar");
         create(&input, &data)?;
         let _pin = pin(&input, image.hash, MAX)?;
-        let preview = run_native(update_operation(
+        let backend = drivecraft::Backend::pioneer_preview();
+        let preview = run_native(
+            &backend,
             &drive,
             staging.path(),
-            drivecraft::Mode::Preview,
-        ))?;
+            update_operation(&drive, staging.path(), drivecraft::Mode::Preview),
+        )?;
         if !preview
             .lines()
             .any(|s| s.strip_prefix("sha256: ") == Some(image.hash))
@@ -978,6 +1140,7 @@ impl Plan {
             return Err("Preview did not confirm the selected package.".into());
         }
         Ok(Self {
+            backend,
             drive,
             start: Instant::now(),
             staging,
@@ -986,15 +1149,15 @@ impl Plan {
         })
     }
 
-    pub fn execute(self, phrase: &str, confirmed: bool) -> Result<String> {
+    pub fn execute(self, phrase: &str, confirmed: bool, manual_mains: bool) -> Result<String> {
         let _guard = DEVICE.lock().map_err(|_| "Drive busy.")?;
         if !confirmed || phrase != self.phrase() || !self.valid(Some(&self.drive)) {
             return Err("Confirmation missing or expired.".into());
         }
-        if !self.qualified() {
+        if !self.can_confirm() {
             return Err("Native writes are locked for this unqualified hardware.".into());
         }
-        require_power()?;
+        require_power(manual_mains)?;
         let (_lock, root) = session_lock()?;
         let dir = self.staging.path();
         if dir.parent() != Some(root.as_path())
@@ -1014,12 +1177,19 @@ impl Plan {
         // From this point onward even a failed operation must preserve all recovery evidence.
         let dir = self.staging.keep();
         let backup = dir.join("original.tar");
-        let capture = run_native(drivecraft::Operation::Capture {
-            kind: drivecraft::Capture::Backup,
-            device: Some(self.drive.letter.clone()),
-            out: Some(backup.clone()),
-        })?;
+        drivecraft::progress::stage("Saving the original firmware");
+        let capture = run_native(
+            &self.backend,
+            &self.drive,
+            &dir,
+            drivecraft::Operation::Capture {
+                kind: drivecraft::Capture::Backup,
+                device: Some(self.drive.letter.clone()),
+                out: Some(backup.clone()),
+            },
+        )?;
         let bytes = bounded(&backup, MAX)?;
+        drivecraft::progress::stage("Checking the saved backup");
         let backup_hash = digest(&bytes);
         let _backup = pin(&backup, &backup_hash, MAX)?;
         if !capture
@@ -1028,15 +1198,29 @@ impl Plan {
         {
             return Err("Backup digest mismatch. No update performed.".into());
         }
+        if !inventory().any(|i| {
+            i.hash == backup_hash
+                && matches_drive(i, &self.drive)
+                && i.revision == self.drive.info.firmware
+                && i.platform == self.image.platform
+                && i.destination == self.image.destination
+        }) {
+            return Err(format!(
+                "Backup differs from the reviewed original. No update performed. Files in {}",
+                dir.display()
+            ));
+        }
         drivecraft::Firmware::from_bytes(bytes)
             .and_then(|f| f.validate_for_transfer())
             .map_err(|e| format!("Cannot validate the backup. {e}"))?;
         create(&dir.join("original.sha256"), backup_hash.as_bytes())?;
-        let preview = run_native(update_operation(
+        drivecraft::progress::stage("Rechecking the update plan");
+        let preview = run_native(
+            &self.backend,
             &self.drive,
             &dir,
-            drivecraft::Mode::Preview,
-        ))?;
+            update_operation(&self.drive, &dir, drivecraft::Mode::Preview),
+        )?;
         if preview != self.preview {
             return Err("The device plan changed. Review again.".into());
         }
@@ -1044,33 +1228,67 @@ impl Plan {
         if self.start.elapsed() >= Duration::from_secs(300) {
             return Err("Confirmation expired during backup. Review the drive again.".into());
         }
-        require_power()?;
+        if !observed_bridge(&self.drive) || !trial_device(&self.drive, self.image) {
+            return Err("Connection qualification changed during backup.".into());
+        }
+        require_power(manual_mains)?;
+        drivecraft::progress::stage("Final drive check before transfer");
+        let id = self.backend.preview_id().ok_or("Missing device preview.")?;
+        let marker = root.join(format!("pioneer-105-{id}.attempt"));
+        create(&marker, dir.as_os_str().as_encoded_bytes()).map_err(|_| {
+            "Attempt already recorded or unavailable. Stop and examine the backups."
+        })?;
+        File::open(&root)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| "Cannot persist attempt record. No transfer started.")?;
         // No timer, cancellation, retry, recovery mode or override during a transfer.
-        run_native(update_operation(
+        run_native(
+            &self.backend,
             &self.drive,
             &dir,
-            drivecraft::Mode::ExecuteRiskAcknowledged,
-        ))
+            update_operation(&self.drive, &dir, drivecraft::Mode::ExecuteRiskAcknowledged),
+        )
         .map_err(|e| {
             format!(
                 "{e} Keep power connected. Do not retry. Backups in {}",
                 dir.display()
             )
         })?;
+        drivecraft::progress::stage("Checking installed version and LibreDrive");
+        #[cfg(target_os = "linux")]
+        crate::linux_drive::refresh_revisions();
         let drives = source::optical_drives();
         let mut same = drives
             .iter()
             .filter(|d| d.info.serial == self.drive.info.serial);
-        let current = same
-            .next()
-            .filter(|d| matches_drive(self.image, d) && d.info.firmware == self.image.revision);
+        let current = same.next().filter(|d| {
+            if !matches_drive(self.image, d) {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                drivecraft::Backend::new()
+                    .inquiry_revision(&d.letter, &d.info.maker, &d.info.model)
+                    .is_ok_and(|v| v == self.image.revision)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                d.info.firmware == self.image.revision
+            }
+        });
         let Some(current) = current.filter(|_| same.next().is_none()) else {
             return Err(format!(
                 "Installed revision unconfirmed. Do not retry. Backups in {}",
                 dir.display()
             ));
         };
-        if !libre(current).is_ok_and(|l| l.values[0].eq_ignore_ascii_case("enabled")) {
+        if !libre(current).is_ok_and(|l| {
+            l.values[0].eq_ignore_ascii_case("enabled")
+                && l.values[1] == self.image.platform
+                && l.values[3] == format!("{}/{}", self.image.revision, self.image.destination)
+                && l.values[5] == "Yes"
+                && l.values[6] == "Yes"
+        }) {
             return Err(format!(
                 "Revision confirmed but LibreDrive is unconfirmed. Do not retry. Backups in {}",
                 dir.display()
@@ -1332,6 +1550,18 @@ mod tests {
         assert!(manual_upgrade(&d, &r).is_none());
         assert!(automatic_target(&d, &r).is_err());
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_identity_is_separate_from_write_qualification() {
+        let (mut d, image, r) = example();
+        d.letter = "/dev/sr123456".into();
+        assert!(check_identity(&d, image, &r).is_ok());
+        assert!(compatible(&d, image, &r).is_err());
+        assert!(!qualified(&d, image));
+        d.letter = "/dev/sg0".into();
+        assert!(check_identity(&d, image, &r).is_err());
+    }
+
     #[test]
     fn grouped_library_and_legacy_lookup() {
         let (_, i, _) = example();
@@ -1366,9 +1596,48 @@ mod tests {
         assert!(check_file(&path).is_err());
     }
     #[test]
+    fn pioneer_preview_rejects_changed_evidence() {
+        let (mut d, _, mut r) = example();
+        d.letter = "/dev/sr0".into();
+        d.info.firmware = "1.01".into();
+        let image = catalog()
+            .find(|i| i.model == "BDR-S12JX" && i.revision == "1.05")
+            .unwrap();
+        for (k, v) in [
+            (0, "Enabled"),
+            (1, "RS8F01"),
+            (2, "Original (unpatched)"),
+            (3, "1.01/ID72"),
+            (5, "Yes"),
+            (6, "Yes"),
+            (8, "PIONEER BDR-212T"),
+        ] {
+            r.values[k] = v.into();
+        }
+        assert!(trial_report(&d, image, &r));
+        assert!(!trial_hardware(&d, image, None));
+        assert_eq!(
+            trial_hardware(&d, image, Some("SATA")),
+            cfg!(target_os = "linux")
+        );
+        assert!(!trial_hardware(
+            &d,
+            Image {
+                hash: "wrong",
+                ..image
+            },
+            Some("USB:152d:0578:0415")
+        ));
+        r.values[3] = "1.05/ID72".into();
+        assert!(!trial_report(&d, image, &r));
+        d.info.firmware = "1.05".into();
+        assert!(!trial_hardware(&d, image, Some("USB:152d:0578:0415")));
+    }
+    #[test]
     fn no_write_without_fresh_consent() {
         let (d, i, _) = example();
         let plan = |start| Plan {
+            backend: Default::default(),
             drive: d.clone(),
             image: i,
             start,
@@ -1381,7 +1650,8 @@ mod tests {
             (0, true, "FLASH"),
             (301, true, phrase.as_str()),
         ] {
-            let result = plan(Instant::now() - Duration::from_secs(age)).execute(entered, confirm);
+            let result =
+                plan(Instant::now() - Duration::from_secs(age)).execute(entered, confirm, false);
             assert_eq!(result.unwrap_err(), "Confirmation missing or expired.");
         }
     }
@@ -1431,6 +1701,7 @@ mod tests {
             .is_err());
         }
         let plan = Plan {
+            backend: Default::default(),
             drive: d,
             image: i,
             start: Instant::now(),
@@ -1439,7 +1710,7 @@ mod tests {
         };
         let phrase = plan.phrase();
         assert!(plan
-            .execute(&phrase, true)
+            .execute(&phrase, true, true)
             .unwrap_err()
             .contains("unqualified"));
     }

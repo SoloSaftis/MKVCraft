@@ -242,7 +242,21 @@ pub fn libre(d: &Drive) -> Result<firmware::Libre, String> {
         }else{format!("MakeMKV {selected} drive check failed. {e}")}
     })?;
     verify_device(d)?;
-    parse(&raw, &d.info.firmware)
+    match parse(&raw, &d.info.firmware) {
+        Ok(r) => Ok(r),
+        Err(original) => {
+            // Accept a stale sysfs revision only when two independent live reports agree.
+            let current = drivecraft::Backend::new()
+                .inquiry_revision(&d.letter, &d.info.maker, &d.info.model)
+                .map_err(|_| original.clone())?;
+            verify_device(d)?;
+            let r = parse(&raw, &current)?;
+            if r.values[3].split('/').next() != Some(current.as_str()) {
+                return Err(original);
+            }
+            Ok(r)
+        }
+    }
 }
 
 #[cfg(test)]

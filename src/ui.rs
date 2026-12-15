@@ -2663,6 +2663,8 @@ impl eframe::App for App {
                     return;
                 }
             };
+            #[cfg(target_os = "linux")]
+            crate::linux_drive::refresh_revisions();
             self.firmware_window = None;
             self.report = Default::default();
             if let Err(reason) = result {

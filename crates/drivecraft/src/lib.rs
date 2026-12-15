@@ -5,6 +5,7 @@ mod device;
 mod drive;
 mod library;
 mod platform;
+pub mod progress;
 #[cfg(test)]
 mod simulation;
 mod update;

@@ -74,7 +74,7 @@ impl Outcome {
 }
 
 impl Operation {
-    fn writes(&self) -> bool {
+    pub(crate) fn writes(&self) -> bool {
         matches!(
             self,
             Self::Update {
@@ -89,10 +89,21 @@ impl Operation {
 /// until completion. No external program, installer or network is involved.
 #[derive(Debug, Clone, Default)]
 pub struct Backend {
+    pioneer: Option<std::sync::Arc<std::sync::OnceLock<String>>>,
     library: Option<PathBuf>,
     catalog: Option<std::sync::Arc<crate::Catalog>>,
 }
 impl Backend {
+    /// Bind each subsequent check to the exact unit behind the adapter.
+    pub fn pioneer_preview() -> Self {
+        Self {
+            pioneer: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+    pub fn preview_id(&self) -> Option<&str> {
+        self.pioneer.as_ref()?.get().map(String::as_str)
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -107,6 +118,22 @@ impl Backend {
     pub fn with_catalog(mut self, catalog: crate::Catalog) -> Self {
         self.catalog = Some(std::sync::Arc::new(catalog));
         self
+    }
+
+    /// Standard INQUIRY only. Do not use the kernel's cached revision after reset.
+    #[cfg(target_os = "linux")]
+    pub fn inquiry_revision(&self, name: &str, maker: &str, model: &str) -> io::Result<String> {
+        let _guard = BUSY.try_lock().map_err(|_| bad("Device busy"))?;
+        let bus = platform::Native::open(name, &Operation::Info(Some(name.into())))?;
+        let reply = Port::read(&bus).inquiry()?;
+        let revision = crate::field(&reply[32..36]);
+        if crate::field(&reply[8..16]) != maker.trim()
+            || crate::field(&reply[16..32]) != model.trim()
+            || revision.is_empty()
+        {
+            return Err(bad("Unexpected optical device identity"));
+        }
+        Ok(revision)
     }
 
     pub fn list(&self) -> io::Result<Vec<String>> {
@@ -184,13 +211,16 @@ impl Backend {
         let _guard = BUSY
             .try_lock()
             .map_err(|_| io::Error::other("Another drive operation is in progress"))?;
+        if op.writes() && (self.preview_id().is_none() || !cfg!(target_os = "linux")) {
+            return Err(bad("A matching Linux Pioneer preview is required."));
+        }
         self.on_drive(
             || {
                 let name = match device {
                     Some(s) => s.to_owned(),
                     None => unique(self.list()?)?,
                 };
-                let bus = platform::Native::open(&name, op.writes())?;
+                let bus = platform::Native::open(&name, op)?;
                 Ok((name, bus))
             },
             op,
@@ -254,6 +284,21 @@ impl Backend {
                 ..
             } => {
                 let target = Firmware::open(input)?;
+                if self.pioneer.is_some()
+                    && (target.report().sha256
+                        != "dc73129673f35bbc9f0e1be99d78a0405ebdb1d8a4bef60015b199dc6d76354d"
+                        || !matches!(
+                            kind,
+                            Update::Flash {
+                                backup: Some(_),
+                                no_backup: false,
+                                force_empty_tray: false
+                            }
+                        )
+                        || !matches!(current, Current::Automatic))
+                {
+                    return Err(bad("Only the reviewed Pioneer 1.05 package is permitted."));
+                }
                 let current_file = if let Current::File { path, .. } = current {
                     Some(Firmware::open(path)?)
                 } else {
@@ -279,7 +324,27 @@ impl Backend {
                 let mut port = Port::read(&bus);
                 let id = port.detect()?;
                 writeln!(out, "device: {name}\ndrive: {}", id.label())?;
+                if let Some(binding) = &self.pioneer {
+                    let crate::drive::Identity::Pioneer(unit) = &id else {
+                        return Err(bad("Wrong drive family"));
+                    };
+                    if unit.revision() != "1.01"
+                        || unit.vendor() != "PIONEER"
+                        || !unit.product().ends_with("BDR-S12JX")
+                        || unit.serial().trim().len() < 8
+                    {
+                        return Err(bad("Cannot verify Pioneer 1.01 hardware."));
+                    }
+                    let serial = crate::hash(unit.serial().as_bytes());
+                    if matches!(mode, Mode::Preview) {
+                        let _ = binding.set(serial.clone());
+                    }
+                    if binding.get() != Some(&serial) {
+                        return Err(bad("Drive changed after preview."));
+                    }
+                }
                 update::Session {
+                    trial: self.pioneer.is_some(),
                     port: &mut port,
                     id: &id,
                     kind,

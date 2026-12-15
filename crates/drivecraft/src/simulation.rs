@@ -213,6 +213,7 @@ fn mirrored_backup_preview_tray_and_write_failure() {
     let path = dir.path().join("before.bin");
     let mut run = |execute| {
         update::Session {
+            trial: false,
             port: &mut port,
             id: &id,
             kind: &Update::Flash {

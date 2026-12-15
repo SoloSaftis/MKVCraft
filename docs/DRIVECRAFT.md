@@ -2,6 +2,16 @@
 
 **For educational purposes only.** The native Rust library runs in a separate MKVCraft window and process. This build supports file inspection, read-only backups and eligible previews. **Production writes are locked.** No drive and connection combination has completed physical write and recovery qualification.
 
+## Experimental Linux upgrade in 0.4.8
+
+**Keep a working LibreDrive setup unless you need a documented change.** [Pioneer's release notes](https://pioneer.jp/device/dev00001r_popup.html) list audio CD care mode and stability changes for 1.05. No specific improvement to UHD backups or HDR is documented. Treat the update as irreversible. The drive may become unusable. A backup does not establish recovery.
+
+One physical BDR-S12JX (RS8F01, ID72, original 1.01 with LibreDrive enabled) reached 1.05 with LibreDrive enabled on Linux. Only USB bridge 152d:0578 revision 0415 can offer this experimental write. This is a single result. Physical recovery and post-update UHD disc reading remain unverified. Other identified USB bridges and direct SATA can attempt a read-only preview for this pair. Windows writes stay locked.
+
+Open **Firmware → My drive**. Public builds require the reviewed 1.01 and 1.05 TAR files together under their catalogue names. Select 1.05 for preview. Personal uses its local library. The preview reads the drive and checks both hashes. A write separately requires a matching preview, stable power, an empty tray, typed confirmation and a final warning. The app saves and verifies a fresh backup before transfer. Keep power connected, prevent sleep and close other optical drive apps. Watch the stage, elapsed time and component bytes. Wait through restart and readback. Never repeat an uncertain update.
+
+Linux reads the Pioneer revision directly on startup, refresh, after a transfer and when returning from the firmware window. The operating system may retain an older revision. Reopen MKVCraft to check again.
+
 ## Use the application
 
 1. Close any open source, remove the disc and close the empty tray. In the main window, select the drive and open **Firmware**. MKVCraft pauses its drive monitor while the separate window is open. Close that window to return to the main application.
@@ -10,11 +20,15 @@
 4. Personal compares the drive with the embedded collection. A verified unsupported state and a unique nearest higher eligible revision allow automatic read-only preparation. It never selects a downgrade, a cross-model package, an ambiguous target or a target for a working drive. A failed preview requires review. No automatic retry or write occurs.
 5. In Personal, if the captured kernel and application images both match a reviewed package for the installed revision, DriveCraft preserves that original archive. Otherwise the archive is reconstructed from the read data and may lack the original signature. Keep the provenance note and checksum with it.
 
-Windows x64 uses the separately verified MakeMKV diagnostic for live LibreDrive evidence. This diagnostic has no role in transferring firmware. Linux builds include the SG_IO backend for native access. File checks and backup support require no external flasher. Linux 0.4.3 reads [live LibreDrive status](LINUX.md#live-libredrive-verification) from the verified native MakeMKV tool. The report is for information only. Linux has no qualified update path or verified mains-power check. Missing access, hardware evidence or a supported connection must stop the operation. Do not run the desktop as root.
+Windows x64 uses the separately verified MakeMKV diagnostic for live LibreDrive evidence. This diagnostic has no role in transferring firmware. Linux builds include the SG_IO backend for native access. File checks and backup support require no external flasher. Linux 0.4.3 reads [live LibreDrive status](LINUX.md#live-libredrive-verification) from the verified native MakeMKV tool. The experimental upgrade requires matching live evidence. On Linux, **My drive → Check Linux connection and power** reports the adapter vendor, product and revision, tray status and system mains evidence. On desktop systems with no system power sensor, check the box to confirm stable mains power for the computer and optical drive. The confirmation applies only to the current check. Each qualified plan requires fresh confirmation. Refreshing or changing drives clears it. An offline AC supply, a discharging battery or UPS, and unreadable power data still block writes. Power confirmation cannot qualify a transfer or establish recovery. A USB connection alone cannot confirm external drive power. No Linux update path is qualified.
+
+For backups, Linux confirms an empty tray with CDROM_DRIVE_STATUS even when the kernel retains a previous disc capacity. DriveCraft maps the selected optical block device to its unique SCSI generic peer and checks both against sysfs. Linux requires read/write descriptor access for these vendor requests. Both transport layers still block outbound data in backup and preview mode. Never change device permissions globally. The Personal edition checks the current firmware against the embedded reference. A backup with a matching hash confirms the original contents only. Recovery after a failed update still needs testing on dedicated hardware.
+
+Missing access, hardware evidence or a supported connection must stop the operation. Do not run the desktop as root.
 
 ## Working drives
 
-The manual upgrade path has two independent qualification lists. QUALIFIED binds the operating system, bus, installed revision and target digest. UHD_PRESERVATION additionally requires the exact starting and target package digests, operating system and bus with verified UHD and LibreDrive results. Both lists are empty in 0.4.7. The automatic recommendation continues to preserve working drives. No model match, package hash, software simulation or consent can replace physical evidence. The new final warning applies only after all eligibility checks pass.
+The production upgrade path has two independent qualification lists. QUALIFIED binds the operating system, bus, installed revision and target digest. UHD_PRESERVATION additionally requires the exact starting and target package digests, operating system and bus with verified UHD and LibreDrive results. Both lists are empty in 0.4.8. The automatic recommendation continues to preserve working drives. No model match, package hash, software simulation or consent can replace physical evidence. The new final warning applies only after all eligibility checks pass.
 
 ## Maintainer checks
 

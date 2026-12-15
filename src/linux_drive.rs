@@ -113,6 +113,44 @@ fn text(path: impl AsRef<Path>, limit: u64) -> String {
     output.trim().to_owned()
 }
 
+// Linux retains the revision from the last bus scan. Query once per device
+// generation and refresh explicitly when returning from firmware tools.
+// Never send periodic inquiries while another process is writing firmware.
+#[cfg(target_os = "linux")]
+static REVISIONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(target_os = "linux")]
+pub fn refresh_revisions() {
+    if let Ok(mut cache) = REVISIONS.lock() {
+        cache.clear();
+    }
+}
+#[cfg(target_os = "linux")]
+fn live_revision(dev: &str, sys: &Path, info: &mut DriveInfo) {
+    if !info.maker.eq_ignore_ascii_case("PIONEER") {
+        return;
+    }
+    let key = format!(
+        "{dev}/{}/{}/{}/{}",
+        text(sys.join("diskseq"), 32),
+        info.model,
+        info.firmware,
+        info.serial
+    );
+    let Ok(mut cache) = REVISIONS.lock() else {
+        return;
+    };
+    if let Some((_, v)) = cache.iter().find(|(k, _)| k == &key) {
+        info.firmware.clone_from(v);
+        return;
+    }
+    if let Ok(live) = drivecraft::Backend::new().inquiry_revision(dev, &info.maker, &info.model) {
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        info.firmware.clone_from(&live);
+        cache.push((key, live));
+    }
+}
 #[cfg(target_os = "linux")]
 pub fn drives() -> Vec<Drive> {
     let mounts = text("/proc/self/mountinfo", 4 << 20);
@@ -139,7 +177,9 @@ pub fn drives() -> Vec<Drive> {
             ..Default::default()
         };
         let sectors = text(sys.join("size"), 32).parse().unwrap_or(0);
-        out.push(read_drive(&dev, &props, mounted.as_deref(), sectors, info));
+        let mut drive = read_drive(&dev, &props, mounted.as_deref(), sectors, info);
+        live_revision(&dev, &sys, &mut drive.info);
+        out.push(drive);
     }
     out.sort_by(|a, b| a.letter.cmp(&b.letter));
     out
@@ -195,6 +235,190 @@ pub fn mounted(device: &str) -> Option<PathBuf> {
     }
     let number = text(format!("/sys/class/block/{}/dev", &device[5..]), 32);
     mount_point(&text("/proc/self/mountinfo", 4 << 20), &number)
+}
+
+#[cfg(target_os = "linux")]
+pub fn verify_empty(device: &str) -> Result<(), String> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let error =
+        "Cannot confirm an empty, closed tray. Remove any disc, close the tray and refresh.";
+    if !optical_name(device) || mounted(device).is_some() {
+        return Err(error.into());
+    }
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(device)
+        .map_err(|_| error)?;
+    if !matches_device(device, &file.metadata().map_err(|_| error)?) {
+        return Err(error.into());
+    }
+    // Linux cdrom.h CDROM_DRIVE_STATUS, CDSL_CURRENT. Only CDS_NO_DISC is empty.
+    // SAFETY: the verified optical descriptor stays open. This takes an integer, no buffer.
+    let state = unsafe { libc::ioctl(file.as_raw_fd(), 0x5326, libc::c_int::MAX) };
+    if state != 1 {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mains {
+    Online,
+    DesktopConfirmation,
+}
+
+#[cfg(target_os = "linux")]
+impl Mains {
+    pub fn require(self, confirmed: bool) -> Result<(), String> {
+        if self == Self::Online || confirmed {
+            Ok(())
+        } else {
+            Err("Confirm mains power for this desktop and drive.".into())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mains_at(root: &Path, chassis: &str) -> Result<Mains, String> {
+    let missing = "Linux cannot verify mains power. No online system AC supply was reported.";
+    let mut found = false;
+    let mut system_supply = false;
+    for entry in std::fs::read_dir(root).map_err(|_| missing)? {
+        let path = entry.map_err(|_| missing)?.path();
+        if text(path.join("scope"), 32) == "Device" {
+            continue;
+        }
+        system_supply = true;
+        match text(path.join("type"), 32).as_str() {
+            "Mains" => {
+                if text(path.join("online"), 8) != "1" {
+                    return Err("System AC power is offline or uncertain.".into());
+                }
+                found = true;
+            }
+            "Battery" | "UPS" => match text(path.join("status"), 32).as_str() {
+                "Charging" | "Full" | "Not charging" => (),
+                _ => return Err("Battery or UPS power is discharging or uncertain.".into()),
+            },
+            "" => return Err(missing.into()),
+            _ => (),
+        }
+    }
+    if found {
+        Ok(Mains::Online)
+    } else if !system_supply
+        && matches!(
+            chassis,
+            "3" | "4" | "5" | "6" | "7" | "13" | "15" | "16" | "35" | "36"
+        )
+    {
+        // SMBIOS desktop enclosures without a host power supply sensor.
+        Ok(Mains::DesktopConfirmation)
+    } else {
+        Err(missing.into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn mains() -> Result<Mains, String> {
+    mains_at(
+        Path::new("/sys/class/power_supply"),
+        &text("/sys/class/dmi/id/chassis_type", 32),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn bridge_key(device: &Path) -> Option<String> {
+    let usb = device.ancestors().find(|p| p.join("idVendor").exists())?;
+    let mut key = String::from("USB");
+    for field in ["idVendor", "idProduct", "bcdDevice"] {
+        let value = text(usb.join(field), 16);
+        if value.len() != 4 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        key.push(':');
+        key.push_str(&value.to_ascii_lowercase());
+    }
+    Some(key)
+}
+
+#[cfg(target_os = "linux")]
+pub fn firmware_connection(d: &Drive) -> Option<String> {
+    if !optical_name(&d.letter)
+        || !matches!(d.info.bus.as_str(), "USB" | "ATA" | "SATA")
+        || !matches_device(&d.letter, &std::fs::symlink_metadata(&d.letter).ok()?)
+    {
+        return None;
+    }
+    let sys = Path::new("/sys/class/block")
+        .join(&d.letter[5..])
+        .join("device")
+        .canonicalize()
+        .ok()?;
+    if d.info.bus == "USB" {
+        return bridge_key(&sys);
+    }
+    if sys.ancestors().any(|p| p.join("idVendor").exists()) {
+        return None;
+    }
+    sys.ancestors()
+        .any(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("ata"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .then(|| "SATA".into())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn require_evidence_of_external_power() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(mains_at(root, "10").is_err());
+    let manual = mains_at(root, "3").unwrap();
+    assert_eq!(manual, Mains::DesktopConfirmation);
+    assert!(manual.require(false).is_err());
+    assert!(manual.require(true).is_ok());
+    assert!(mains_at(root, "").is_err());
+    assert!(mains_at(&root.join("missing"), "3").is_err());
+    let ac = root.join("AC");
+    std::fs::create_dir(&ac).unwrap();
+    std::fs::write(ac.join("type"), "Mains\n").unwrap();
+    for state in ["0", "unknown", "", "10"] {
+        std::fs::write(ac.join("online"), state).unwrap();
+        assert!(mains_at(root, "10").is_err());
+        assert!(mains_at(root, "3").and_then(|m| m.require(true)).is_err());
+    }
+    std::fs::write(ac.join("online"), "1\n").unwrap();
+    assert!(mains_at(root, "10").is_ok());
+    let bat = root.join("BAT0");
+    std::fs::create_dir(&bat).unwrap();
+    std::fs::write(bat.join("type"), "Battery").unwrap();
+    std::fs::write(bat.join("status"), "Discharging").unwrap();
+    assert!(mains_at(root, "10").is_err());
+    assert!(mains_at(root, "3").and_then(|m| m.require(true)).is_err());
+    std::fs::write(bat.join("status"), "Charging").unwrap();
+    assert!(mains_at(root, "10").is_ok());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn usb_qualification_requires_adapter_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let usb = dir.path();
+    let node = usb.join("interface/host");
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::write(usb.join("idVendor"), "1234").unwrap();
+    std::fs::write(usb.join("idProduct"), "ABCD").unwrap();
+    assert_eq!(bridge_key(&node), None);
+    std::fs::write(usb.join("bcdDevice"), "0123").unwrap();
+    assert_eq!(bridge_key(&node).as_deref(), Some("USB:1234:abcd:0123"));
+    std::fs::write(usb.join("bcdDevice"), "XXXX").unwrap();
+    assert_eq!(bridge_key(&node), None);
 }
 
 #[cfg(target_os = "linux")]

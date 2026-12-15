@@ -1,6 +1,6 @@
 # <img src="packaging/mkvcraft.png" width="42" alt=""> MKVCraft
 
-[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.7) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
+[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.8) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
@@ -25,7 +25,7 @@ The app saves settings in the current user's profile. On the first run it can re
 
 ## Disc keys
 
-The [AACS key database guide for Blu-ray and UHD discs](docs/keys/README.md) covers selecting a local [KEYDB.cfg](docs/keys/README.md#2-select-the-file) on Windows or Linux and [troubleshooting missing keys](docs/keys/README.md#troubleshooting). MKVCraft stores the file location locally. The optional update check compares dates. In 0.4.7, **Check all languages** checks 16 archive dates. **Download and manage languages…** updates installed editions and lets you choose additional ones after confirmation. No disc identifiers are sent.
+The [AACS key database guide for Blu-ray and UHD discs](docs/keys/README.md) covers selecting a local [KEYDB.cfg](docs/keys/README.md#2-select-the-file) on Windows or Linux and [troubleshooting missing keys](docs/keys/README.md#troubleshooting). MKVCraft stores the file location locally. The optional update check compares dates. In 0.4.8, **Check all languages** checks 16 archive dates. **Download and manage languages…** updates installed editions and lets you choose additional ones after confirmation. No disc identifiers are sent.
 
 External reference · [FindVUK Online Database](https://fvonline-db.bplaced.net/)
 
@@ -103,15 +103,15 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-Download one [MKVCraft 0.4.7 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.7) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
+Download one [MKVCraft 0.4.8 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.8) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
 
 | Distribution | Download | Install from the download directory |
 | --- | --- | --- |
-| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.7/mkvcraft_0.4.7-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.7-1_amd64.deb` |
-| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.7/mkvcraft-0.4.7-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.7-1.x86_64.rpm` |
-| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.7/mkvcraft-0.4.7-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.7-1-x86_64.pkg.tar.zst` |
+| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.8/mkvcraft_0.4.8-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.8-1_amd64.deb` |
+| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.8/mkvcraft-0.4.8-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.8-1.x86_64.rpm` |
+| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.8/mkvcraft-0.4.8-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.8-1-x86_64.pkg.tar.zst` |
 
-The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.7/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
+The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.8/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
@@ -119,7 +119,7 @@ Linux includes native DriveCraft file checks and the SG_IO backend. Version 0.4.
 
 ## Firmware
 
-[DriveCraft setup and testing](docs/DRIVECRAFT.md) covers the native Rust engine. Open **Firmware → My drive** for an automatic recommendation. The window uses the full available width, with the report beside the recommendation on desktop screens and below it on narrow screens. **Library** lists reviewed revisions for your model. **Maintenance** provides offline checks and backups. No external flasher or tool ZIP is required. Production writes remain locked pending physical qualification.
+[DriveCraft setup and testing](docs/DRIVECRAFT.md) covers the native Rust engine. Open **Firmware → My drive** for an automatic recommendation. The window uses the full available width, with the report beside the recommendation on desktop screens and below it on narrow screens. **Library** lists reviewed revisions for your model. **Maintenance** provides offline checks and backups. No external flasher or tool ZIP is required. Production writes remain locked pending physical qualification. See the [experimental Linux exception for Pioneer 1.01 → 1.05](docs/DRIVECRAFT.md).
 
 **Keep the installed firmware if LibreDrive works.** LibreDrive support and UHD reading are separate capabilities. Before considering an update, check the current [MakeMKV SDF data](https://forum.makemkv.com/forum/viewtopic.php?f=19&t=39869) and try a UHD disc you are authorized to back up.
 
@@ -135,11 +135,17 @@ Only use the firmware feature when necessary. Changing firmware can disable feat
 
 Open **Help → About → Third-party notices** to search by component or license. Select an entry to read the full text. **Back to notices** keeps your search.
 
+### Firmware progress and upgrade review
+
+Open **Firmware → My drive**. Review the release notes and risks before deciding whether a new version solves a problem you have. An enabled LibreDrive needs no upgrade for that feature. For the BDR-S12J-X, [Pioneer's release history](https://pioneer.jp/device/dev00001r_popup.html) lists stability improvements and an audio CD care mode for 1.05. It lists no specific improvement to HDR or UHD backups. [Pioneer warns that rollback is unavailable](https://jpn.pioneer/ja/support/pcperipherals/pc_software/bdr-s/).
+
+A fixed status area shows elapsed time, the current operation and measured bytes per component. A full component bar does not mean an update has finished. Keep the drive connected through restart, readback and the final result. Linux can retain an older version after a drive reset. If a fresh device inquiry and the live MakeMKV report agree, the window shows that revision and blocks a repeat attempt while the system listing is stale.
+
 ### Offline library
 
 Choose the library root once per session. New downloads, archive imports and offline extractions go into manufacturer and model folders, such as `Pioneer/BDR-S12JX/`. Published filenames are preserved. The app checks grouped packages first and can still find older files directly under the selected folder. It does not move or overwrite existing files. The current reviewed catalogue contains only Pioneer packages.
 
-**My drive** shows later catalogue revisions when LibreDrive is enabled. These are references only. No hardware transition has been qualified in this release. A future upgrade of a working unit would require separate evidence of continued LibreDrive and UHD reading for the exact transition, in addition to recovery qualification. A final warning names the model and revisions and requires a separate confirmation after risk acknowledgement and typed consent. Cancel leaves the drive unchanged.
+**My drive** shows later catalogue revisions when LibreDrive is enabled. Only the experimental Linux configuration described above offers a manual write. No hardware transition has been qualified in this release. A future upgrade of a working unit would require separate evidence of continued LibreDrive and UHD reading for the exact transition, in addition to recovery qualification. A final warning names the model and revisions and requires a separate confirmation after risk acknowledgement and typed consent. Cancel leaves the drive unchanged.
 
 **Download UHD library** may transfer approximately 1.5 GB from the publisher. Only reviewed packages are saved. Allow 150 MB for those files. You can also import a [publisher archive](https://github.com/freemkv/marketing/blob/main/scripts/firmware-release.md) with the MCP firmware_import tool. Each TAR must match the size and SHA-256 in the built-in catalogue. An interrupted import can leave verified files behind. A checksum match alone cannot establish safety for a particular drive.
 

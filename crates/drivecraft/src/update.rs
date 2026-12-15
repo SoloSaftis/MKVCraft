@@ -13,6 +13,7 @@ use std::{
 };
 
 pub(crate) struct Session<'a, 'drive> {
+    pub trial: bool,
     pub port: &'a mut Port<'drive>,
     pub id: &'a Identity,
     pub kind: &'a Update,
@@ -214,7 +215,20 @@ impl Session<'_, '_> {
                 .check_plan(pd::ExecutionMode::Flash)
                 .map_err(rollback_error)?;
         }
+        if self.trial
+            && !pending.as_ref().is_some_and(|bytes| {
+                crate::hash(bytes)
+                    == "3b608dbf76e7c07b42f168664fcad22a27eddbc9038d2d96be8173814fe20291"
+            })
+        {
+            return Err(bad(
+                "The live firmware differs from the reviewed 1.01 pair.",
+            ));
+        }
         let plan = PioneerPlan::prepare(installed, target, mode, bypass)?;
+        if self.trial && !matches!(&plan, PioneerPlan::Pair(p) if p.stages().len()==1) {
+            return Err(bad("The plan differs from the one-stage dry run."));
+        }
         if let Some(bytes) = pending {
             self.backup(&bytes, "tar")?
         }
@@ -231,6 +245,7 @@ impl Session<'_, '_> {
         }
         let mut runtime = Runtime::new(self.port.bus, self.log, force);
         let mut writes = runtime.authorize(self.id)?;
+        crate::progress::stage("Transfer and restart");
         let io = pd::FlashTransport {
             reads: self.port,
             writes: &mut writes,

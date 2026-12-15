@@ -211,12 +211,51 @@ fn simulated_backup_roundtrip() {
             },
         };
         let before = bus.write_count.get();
-        bus.run(&operation(Mode::Preview), folder).unwrap();
+        let scoped = expected.report().sha256
+            == "dc73129673f35bbc9f0e1be99d78a0405ebdb1d8a4bef60015b199dc6d76354d"
+            && previous.report().sha256
+                == "3b608dbf76e7c07b42f168664fcad22a27eddbc9038d2d96be8173814fe20291";
+        let backend = if scoped {
+            Backend::pioneer_preview()
+        } else {
+            Backend::new()
+        }
+        .with_firmware_directory(folder);
+        let run = |mode| {
+            let mut out = Vec::new();
+            backend.on_drive(
+                || Ok(("simulation".to_string(), &bus)),
+                &operation(mode),
+                &mut out,
+                &mut io::sink(),
+            )?;
+            Ok::<_, io::Error>(String::from_utf8(out).unwrap())
+        };
+        if scoped {
+            assert!(run(Mode::ExecuteRiskAcknowledged).is_err());
+        }
+        run(Mode::Preview).unwrap();
+        assert_eq!(backend.preview_id().is_some(), scoped);
         assert_eq!(bus.write_count.get(), before);
         assert!(!output.exists());
-        let log = bus
-            .run(&operation(Mode::ExecuteRiskAcknowledged), folder)
-            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let log = crate::progress::observe(tx, || run(Mode::ExecuteRiskAcknowledged)).unwrap();
+        let phases: Vec<_> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                crate::progress::Event::Bytes(p) => Some(p.phase),
+                _ => None,
+            })
+            .collect();
+        use crate::progress::Phase;
+        for phase in [
+            Phase::Reading,
+            Phase::Writing,
+            Phase::Restarting,
+            Phase::Verifying,
+        ] {
+            assert!(phases.contains(&phase), "Missing {phase:?}");
+        }
         assert!(log.contains("Startup and readback verified"));
         assert!(bus.write_count.get() > before);
         assert_eq!(

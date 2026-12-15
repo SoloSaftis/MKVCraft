@@ -59,14 +59,32 @@ pub(crate) trait Bus {
 
 pub struct Native {
     file: File,
+    #[cfg(target_os = "linux")]
+    _block_claim: Option<File>,
     scratch: std::cell::RefCell<Box<Buffer>>,
     exclusive: bool,
 }
 impl Native {
-    pub fn open(name: &str, exclusive: bool) -> io::Result<Self> {
+    pub fn open(name: &str, op: &crate::device::Operation) -> io::Result<Self> {
+        let exclusive = op.writes();
+        #[cfg(target_os = "linux")]
+        let (file, claim) = os::open(
+            name,
+            exclusive,
+            matches!(
+                op,
+                crate::device::Operation::Capture {
+                    kind: crate::device::Capture::Backup,
+                    ..
+                } | crate::device::Operation::Update { .. }
+            ),
+        )?;
+        #[cfg(not(target_os = "linux"))]
         let file = os::open(name, exclusive)?;
         Ok(Self {
             file,
+            #[cfg(target_os = "linux")]
+            _block_claim: claim,
             scratch: std::cell::RefCell::new(Box::new(Buffer([0; LIMIT]))),
             exclusive,
         })

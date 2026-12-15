@@ -231,32 +231,52 @@ pub struct Tools {
     phrase: String,
     consent: bool,
     flash_warning: bool,
+    manual_mains: bool,
+    #[cfg(target_os = "linux")]
+    power: Option<Result<crate::linux_drive::Mains, String>>,
     result: String,
     pending: Option<mpsc::Receiver<Response>>,
     writing: bool,
+    write_outcome: Option<String>,
+    activity: Option<DeviceProgress>,
     stop: Option<Arc<AtomicBool>>,
     progress: Option<mpsc::Receiver<(usize, usize)>>,
 }
 impl Tools {
     fn reset(&mut self) {
         self.plan = None;
+        self.manual_mains = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.power = None;
+        }
         self.consent = false;
         self.flash_warning = false;
         self.phrase.clear();
         self.result.clear();
     }
-    fn run(&mut self, msg: &str, job: impl FnOnce() -> Response + Send + 'static) {
+    fn run(&mut self, msg: &'static str, job: impl FnOnce() -> Response + Send + 'static) {
         if self.pending.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
+        let (send, events) = mpsc::channel();
+        self.activity = Some(DeviceProgress {
+            events,
+            start: std::time::Instant::now(),
+            stage: msg,
+            current: None,
+        });
         self.result = msg.to_string();
         std::thread::spawn(move || {
-            let _ = tx.send(job());
+            let _ = tx.send(drivecraft::progress::observe(send, job));
         });
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(activity) = &mut self.activity {
+            activity.poll();
+        }
         if let Some(ch) = &self.progress {
             if let Some((done, total)) = ch.try_iter().last() {
                 self.result = format!("Verified {done} of {total} packages…");
@@ -274,20 +294,32 @@ impl Tools {
                 ),
             };
             self.pending = None;
+            self.activity = None;
+            let was_writing = self.writing;
             self.writing = false;
             self.progress = None;
             self.stop = None;
             self.reset();
             match result {
                 Ok(Done::Planned(plan)) => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.power = Some(crate::linux_drive::mains());
+                    }
                     self.plan = Some(plan);
                 }
                 Ok(Done::Complete(msg)) => self.result = msg,
                 Err(e) => self.result = format!("Stopped. {e}"),
             }
+            if was_writing {
+                self.write_outcome = Some(self.result.clone());
+            }
         }
     }
     fn review(&mut self, drive: Option<&Drive>, report: &Report, offline: bool) {
+        if self.writing {
+            return;
+        }
         if self.selected_drive.as_ref() != drive {
             self.selected_drive = drive.cloned();
             self.attempted = false;
@@ -305,6 +337,10 @@ impl Tools {
             return;
         };
         self.attempted = true;
+        #[cfg(target_os = "linux")]
+        if info.live_revision(d) != d.info.firmware {
+            return;
+        }
         if let Ok(image) = fw::automatic_target(d, info) {
             if fw::PERSONAL && embedded(image) {
                 self.preview(d, fw::Selection::Embedded(image));
@@ -357,6 +393,19 @@ impl Tools {
                 ui.selectable_value(&mut self.page, Page::Tools, "Maintenance");
             });
             ui.add_space(5.);
+            if let Some(activity) = &self.activity {
+                if self.stop.is_none() {
+                    ui.separator();
+                    activity.draw(ui);
+                    if self.writing {
+                        ui.colored_label(
+                            p.warn,
+                            "Keep the drive connected and powered until the final result appears.",
+                        );
+                    }
+                    ui.add_space(6.);
+                }
+            }
         });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -365,7 +414,11 @@ impl Tools {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add_space(4.);
-                    if self.pending.is_some() {
+                    if let Some(msg) = &self.write_outcome {
+                        ui.label(msg);
+                        return;
+                    }
+                    if self.pending.is_some() && self.stop.is_some() {
                         ui.horizontal_wrapped(|ui| {
                             ui.spinner();
                             ui.label(&self.result);
@@ -381,7 +434,7 @@ impl Tools {
                                 "Keep power stable and leave the drive connected.",
                             );
                         }
-                    } else if !self.result.is_empty() {
+                    } else if self.pending.is_none() && !self.result.is_empty() {
                         ui.label(&self.result);
                     }
                     ui.add_enabled_ui(self.pending.is_none(), |ui| match self.page {
@@ -414,6 +467,8 @@ impl Tools {
                     look::heading(format!("{}   {}", d.letter, d.info.name()), 18.).color(p.strong),
                 );
                 if !offline && ui.button("Refresh").clicked() {
+                    #[cfg(target_os = "linux")]
+                    crate::linux_drive::refresh_revisions();
                     self.reset();
                     self.attempted = false;
                     *report = Report::default();
@@ -423,10 +478,13 @@ impl Tools {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
                     "Installed firmware   {}",
-                    if d.info.firmware.is_empty() {
-                        "Unknown"
-                    } else {
-                        &d.info.firmware
+                    match report
+                        .current(d)
+                        .map(|r| r.live_revision(d))
+                        .unwrap_or(&d.info.firmware)
+                    {
+                        "" => "Unknown",
+                        version => version,
                     }
                 ));
                 if !d.info.bus.is_empty() {
@@ -450,7 +508,7 @@ impl Tools {
         }
         if let Some(plan) = &self.plan {
             ui.add_space(8.);
-            if !plan.qualified() {
+            if !plan.can_confirm() {
                 ui.collapsing("DriveCraft preview", |ui| {
                     ui.monospace(&plan.preview);
                 });
@@ -463,11 +521,24 @@ impl Tools {
             if offline {
                 return;
             }
-            ui.monospace(&plan.preview);
+            ui.heading(plan.transition());
+            ui.collapsing("Read-only preview details", |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&plan.preview).monospace()).wrap());
+            });
+            ui.label("Preview passed. No firmware has been written. Confirmation expires in five minutes.");
+            if ui.button("Cancel update").clicked() {
+                self.reset();
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            let power_ok = power_confirmation(ui, &self.power, &mut self.manual_mains);
+            #[cfg(not(target_os = "linux"))]
+            let power_ok = true;
             ui.checkbox(&mut self.consent,"I accept the risk of permanent drive damage. Power is stable and the tray is empty and closed.");
             ui.label(format!("Type {} to confirm this update.", plan.phrase()));
             ui.text_edit_singleline(&mut self.phrase);
-            let enabled = self.pending.is_none() && self.consent && self.phrase == plan.phrase();
+            let enabled =
+                power_ok && self.pending.is_none() && self.consent && self.phrase == plan.phrase();
             ui.colored_label(p.warn,"Flashing can permanently damage the drive or remove LibreDrive and UHD playback. A backup does not guarantee recovery.");
             if ui
                 .add_enabled(enabled, egui::Button::new("Review firmware risks…"))
@@ -476,6 +547,9 @@ impl Tools {
                 self.flash_warning = true;
                 ui.ctx().request_repaint();
                 return;
+            }
+            if !enabled {
+                self.flash_warning = false;
             }
             if !self.flash_warning || !enabled {
                 return;
@@ -486,6 +560,8 @@ impl Tools {
                 ui.set_width(380.);
                 ui.heading("Risk of permanent drive damage");
                 ui.strong(plan.transition());
+                ui.colored_label(p.warn,"LibreDrive is already enabled. No documented UHD gain. Recovery is untested and Pioneer warns against relying on rollback. Treat this update as irreversible.");
+                ui.label("Close other optical drive software and prevent sleep. MKVCraft will back up and recheck the drive before writing.");
                 ui.label("The drive may stop working or lose LibreDrive or UHD reading. A backup may not restore it. Never disconnect power or the drive during a write.");
                 ui.label("Cancel to leave the installed firmware unchanged.");
                 ui.horizontal_wrapped(|ui|{
@@ -496,18 +572,20 @@ impl Tools {
             if cancel {
                 self.flash_warning = false;
                 self.consent = false;
+                self.manual_mains = false;
                 self.phrase.clear();
                 return;
             }
-            if commit && plan.valid(Some(d)) && plan.qualified() {
+            if commit && plan.valid(Some(d)) && plan.can_confirm() {
                 self.flash_warning = false;
                 let plan = self.plan.take().unwrap();
                 let phrase = std::mem::take(&mut self.phrase);
                 let consent = self.consent;
+                let manual = std::mem::take(&mut self.manual_mains);
                 self.writing = true;
                 self.run(
                     "Backing up and rechecking before installation…",
-                    move || plan.execute(&phrase, consent).map(Done::Complete),
+                    move || plan.execute(&phrase, consent, manual).map(Done::Complete),
                 );
             }
         }
@@ -518,6 +596,22 @@ impl Tools {
         look::card(ui, "Automatic recommendation", |ui| {
             ui.add_space(6.);
             let info = report.current(d);
+            #[cfg(target_os = "linux")]
+            if let Some(live) = info.filter(|r| r.live_revision(d) != d.info.firmware) {
+                ui.label(
+                    look::heading(format!("Live firmware {}", live.live_revision(d)), 19.)
+                        .color(p.strong),
+                );
+                ui.label(format!(
+                    "Linux still lists {}. The drive and MakeMKV agree on the live version.",
+                    d.info.firmware
+                ));
+                ui.colored_label(
+                    p.warn,
+                    "Do not flash again. Reconnect USB when the drive is idle to refresh Linux.",
+                );
+                return;
+            }
             let reviewed = fw::catalog()
                 .filter(|i| fw::matches_drive(*i, d))
                 .collect::<Vec<_>>();
@@ -532,17 +626,47 @@ impl Tools {
                         "Keep firmware {}. No update is needed.",
                         d.info.firmware
                     ));
+                    if d.info.firmware == "1.05" && matched.is_some_and(|i| i.model == "BDR-S12JX")
+                    {
+                        ui.label("Pioneer lists audio CD care mode and stability improvements for 1.05. No specific UHD backup or HDR improvement is documented.");
+                    }
                     let higher = fw::higher_revisions(d);
-                    if !higher.is_empty() {
-                        let versions = higher
-                            .iter()
-                            .map(|i| i.revision)
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        ui.label(format!(
-                            "Later catalogue revisions for this model: {versions}"
-                        ));
-                        ui.colored_label(p.warn,"Flash locked. Continued LibreDrive and UHD operation has not been verified for this exact upgrade.");
+                    if higher.is_empty() {
+                        ui.weak("No newer reviewed firmware is listed for this model.");
+                    } else {
+                        if let Some(live) = info {
+                            let versions = higher
+                                .iter()
+                                .map(|i| i.revision)
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            ui.push_id(selection_token(d), |ui| {
+                                ui.collapsing(
+                                    format!("Review compatibility and risks · {versions}"),
+                                    |ui| {
+                                        review_revisions(ui, d, live, &higher);
+                                    },
+                                );
+                            });
+                        }
+                        ui.colored_label(p.warn, "Flash locked. This upgrade has no verified recovery or before-and-after UHD test on this connection.");
+                        #[cfg(target_os = "linux")]
+                        if ui.button("Check Linux connection and power").clicked() {
+                            let adapter = crate::linux_drive::firmware_connection(d)
+                                .unwrap_or_else(|| "Unverified drive connection".into());
+                            self.manual_mains = false;
+                            self.power = Some(crate::linux_drive::mains());
+                            let tray = crate::linux_drive::verify_empty(&d.letter)
+                                .err()
+                                .unwrap_or_else(|| "Tray empty.".into());
+                            self.result = format!(
+                                "{adapter} · {tray} This check does not authorize writing."
+                            );
+                        }
+                        #[cfg(target_os = "linux")]
+                        if self.power.is_some() {
+                            power_confirmation(ui, &self.power, &mut self.manual_mains);
+                        }
                         locked_warning(ui);
                     }
                 }
@@ -571,8 +695,23 @@ impl Tools {
                         look::heading(format!("{}   →   {}", d.info.firmware, image.revision), 20.)
                             .color(p.accent),
                     );
-                    ui.label("Closest reviewed higher revision for this drive.");
+                    if info.is_some_and(|r| r.values[0].eq_ignore_ascii_case("enabled")) {
+                        ui.colored_label(p.warn,"LibreDrive is already enabled. Keeping your current firmware avoids the risk of losing it.");
+                    } else {
+                        ui.label("Closest reviewed higher revision for this drive.");
+                    }
                     ui.add(egui::Label::new(egui::RichText::new(image.name).monospace()).wrap());
+                    if let Some(live) = info.filter(|r| s12_review(d, r, image).is_some()) {
+                        review_revisions(ui, d, live, &[image]);
+                        if fw::observed_bridge(d) {
+                            ui.colored_label(p.warn,"Experimental update. One successful transfer on this bridge version. Recovery and UHD reading after the update remain unverified.");
+                        } else {
+                            ui.label("Read-only preview. No write test on this connection.");
+                        }
+                        if !fw::PERSONAL {
+                            ui.label("Place the reviewed 1.01 and 1.05 TAR files in the same folder. Select 1.05.");
+                        }
+                    }
                     let included = embedded(image);
                     if included {
                         ui.colored_label(p.ok, "Included in the offline library");
@@ -763,6 +902,104 @@ enum Page {
     Tools,
 }
 
+// Published compatibility reports describe the destination firmware only.
+// This UI has no access to the flash plan, recovery records or consent.
+fn s12_review(d: &Drive, report: &fw::Libre, image: fw::Image) -> Option<&'static str> {
+    if !fw::matches_drive(image, d)
+        || image.model != "BDR-S12JX"
+        || !report.values[0].eq_ignore_ascii_case("enabled")
+        || report.values[1] != "RS8F01"
+        || report.values[3] != format!("{}/ID72", d.info.firmware)
+        || image.revision <= d.info.firmware.as_str()
+    {
+        return None;
+    }
+    match image.hash {
+        "019ba5f96d6820eb25a827101199278c812d78dc35b63caf8e34ce225f3a8e7c" => {
+            Some("Pioneer reports playback improvements for some media. No specific UHD backup improvement is documented.")
+        }
+        "dc73129673f35bbc9f0e1be99d78a0405ebdb1d8a4bef60015b199dc6d76354d" => Some(
+            "Pioneer lists better stability and a care mode for audio CDs. No specific improvement to UHD backup, HDR or LibreDrive is documented. A community report shows UHD detection with LibreDrive enabled.",
+        ),
+        _ => None,
+    }
+}
+
+fn review_revisions(ui: &mut egui::Ui, d: &Drive, report: &fw::Libre, higher: &[fw::Image]) {
+    for image in higher {
+        if let Some(note) = s12_review(d, report, *image) {
+            ui.label(egui::RichText::new(format!("Firmware {}", image.revision)).strong());
+            ui.label(note);
+            if image.revision == "1.05" {
+                ui.hyperlink_to(
+                    "Read the UHD disc report",
+                    "https://forum.makemkv.com/forum/viewtopic.php?t=42660&start=15#p208093",
+                );
+            }
+        } else {
+            ui.label(format!(
+                "Firmware {} · No verified benefit documented for this drive",
+                image.revision
+            ));
+        }
+    }
+    if higher
+        .iter()
+        .any(|i| i.revision == "1.05" && s12_review(d, report, *i).is_some())
+    {
+        ui.hyperlink_to(
+            "Pioneer firmware changes (Japanese)",
+            "https://pioneer.jp/device/dev00001r_popup.html",
+        );
+        ui.hyperlink_to(
+            "MakeMKV supported firmware list",
+            "https://forum.makemkv.com/forum/viewtopic.php?p=79712#p79712",
+        );
+        ui.separator();
+        ui.colored_label(
+            look::pal(ui).warn,
+            "Pioneer warns that you cannot revert to older firmware after this update.",
+        );
+        ui.label("An interrupted update or incorrect image can disable your drive. You could lose LibreDrive or UHD reading. Check the original hardware label. A software model name can change after flashing.");
+        ui.label("Pioneer lists a Windows updater for the original BDR-S12J-X. This link only opens its support page.");
+        ui.hyperlink_to(
+            "Open Pioneer support (Japanese)",
+            "https://jpn.pioneer/ja/support/pcperipherals/pc_software/bdr-s/",
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn power_confirmation(
+    ui: &mut egui::Ui,
+    power: &Option<Result<crate::linux_drive::Mains, String>>,
+    confirmed: &mut bool,
+) -> bool {
+    use crate::linux_drive::Mains;
+    match power {
+        Some(Ok(Mains::Online)) => {
+            ui.label("System mains power detected.");
+            true
+        }
+        Some(Ok(Mains::DesktopConfirmation)) => {
+            ui.label("This desktop reports no mains sensor.");
+            ui.checkbox(
+                confirmed,
+                "I confirm the desktop and optical drive have stable mains power.",
+            );
+            if *confirmed {
+                ui.weak("Power confirmed manually for this check only.");
+            }
+            *confirmed
+        }
+        Some(Err(reason)) => {
+            ui.colored_label(look::pal(ui).warn, reason);
+            false
+        }
+        None => false,
+    }
+}
+
 fn locked_warning(ui: &mut egui::Ui) {
     ui.collapsing("Why is flashing locked?",|ui|{
         ui.label("Flashing can permanently damage the drive or remove LibreDrive or UHD reading. A backup may not restore it.");
@@ -792,7 +1029,7 @@ fn advice(d: &Drive, info: Option<&fw::Libre>, offline: bool) -> Advice {
     };
     if info.values[0].eq_ignore_ascii_case("enabled") {
         // Never automatically prepare an update to a working drive.
-        if let Some(image) = fw::manual_upgrade(d, info) {
+        if let Some(image) = fw::trial_target(d, info).or_else(|| fw::manual_upgrade(d, info)) {
             return Advice::Preview(image);
         }
         return Advice::Enabled;
@@ -811,9 +1048,134 @@ fn advice(d: &Drive, info: Option<&fw::Libre>, offline: bool) -> Advice {
     }
 }
 
+struct DeviceProgress {
+    events: mpsc::Receiver<drivecraft::progress::Event>,
+    start: std::time::Instant,
+    stage: &'static str,
+    current: Option<drivecraft::progress::Progress>,
+}
+impl DeviceProgress {
+    fn poll(&mut self) {
+        use drivecraft::progress::Event;
+        for e in self.events.try_iter() {
+            match e {
+                Event::Stage(title) => {
+                    self.stage = title;
+                    self.current = None;
+                }
+                Event::Bytes(p) => self.current = Some(p),
+            }
+        }
+    }
+    fn draw(&self, ui: &mut egui::Ui) {
+        use drivecraft::progress::{Component, Phase};
+        let elapsed = self.start.elapsed().as_secs();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(self.stage);
+            ui.weak(format!("Elapsed {}:{:02}", elapsed / 60, elapsed % 60));
+        });
+        let Some(p) = self.current else {
+            ui.spinner();
+            return;
+        };
+        let action = match p.phase {
+            Phase::Reading => "Reading",
+            Phase::Preparing => "Preparing transfer",
+            Phase::Writing => "Sending",
+            Phase::Restarting => "Waiting for drive restart",
+            Phase::Verifying => "Verifying readback",
+        };
+        let component = match p.component {
+            Component::Firmware => "firmware",
+            Component::Kernel => "kernel",
+            Component::Normal => "application",
+        };
+        if let (Some(n), Some(total)) = (p.done, p.total) {
+            if total > 0 && n <= total {
+                let percent = n.saturating_mul(100) / total;
+                ui.label(format!("{action} {component} · {n} of {total} bytes"));
+                ui.add(
+                    egui::ProgressBar::new(n as f32 / total as f32)
+                        .text(format!("{percent}% of {component}")),
+                );
+                return;
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.label(action);
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn manual_power_does_not_survive_reset() {
+        let mut tools = Tools {
+            manual_mains: true,
+            power: Some(Ok(crate::linux_drive::Mains::DesktopConfirmation)),
+            ..Default::default()
+        };
+        tools.reset();
+        assert!(!tools.manual_mains && tools.power.is_none());
+    }
+
+    #[test]
+    fn progress_changes_stages_and_clears_old_counts() {
+        use drivecraft::progress::{Component, Event, Phase, Progress};
+        let (tx, events) = mpsc::channel();
+        let mut view = DeviceProgress {
+            events,
+            start: std::time::Instant::now(),
+            stage: "Preview",
+            current: None,
+        };
+        tx.send(Event::Bytes(Progress::bytes(
+            Phase::Reading,
+            Component::Normal,
+            12,
+            24,
+        )))
+        .unwrap();
+        view.poll();
+        assert_eq!(view.current.unwrap().done, Some(12));
+        tx.send(Event::Stage("Restart")).unwrap();
+        view.poll();
+        assert_eq!(view.stage, "Restart");
+        assert!(view.current.is_none());
+    }
+
+    #[test]
+    fn published_reports_do_not_authorize_writes() {
+        let (mut d, _, mut r) = fw::example().unwrap();
+        d.info.firmware = "1.01".into();
+        r.values[0] = "Enabled".into();
+        r.values[3] = "1.01/ID72".into();
+        let targets = fw::higher_revisions(&d);
+        assert_eq!(targets.len(), 2);
+        for image in targets {
+            assert!(s12_review(&d, &r, image).is_some());
+            assert!(fw::compatible(&d, image, &r).is_err());
+            let mut changed = image;
+            changed.hash = "unreviewed";
+            assert!(s12_review(&d, &r, changed).is_none());
+            for (index, value) in [
+                (0, "Unknown"),
+                (1, "RS9"),
+                (3, "1.01/ID73"),
+                (3, "1.03/ID72"),
+            ] {
+                let old = std::mem::replace(&mut r.values[index], value.into());
+                assert!(s12_review(&d, &r, image).is_none());
+                r.values[index] = old;
+            }
+        }
+        assert!(fw::manual_upgrade(&d, &r).is_none());
+    }
 
     #[test]
     fn only_offer_an_exact_verified_forward_match() {
@@ -869,6 +1231,7 @@ mod tests {
                 } else {
                     let (_, _, mut live) = fw::example().unwrap();
                     live.values[0] = "Enabled".into();
+                    live.values[3] = "1.01/ID72".into();
                     report.report = Some(Ok(live));
                 }
                 let mut extent = egui::Vec2::ZERO;
