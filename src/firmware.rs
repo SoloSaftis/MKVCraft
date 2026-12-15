@@ -16,12 +16,13 @@ use std::{
 
 const FIND: &str = "https://freemkv.org/firmware/find/";
 pub const PERSONAL: bool = false;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const SDF_SHA: &str = "2d00c35334f203164562bdb1c1f9d1776431ca2b64a0c5c73f1610e3b91ccf63";
 const MAX: u64 = 16 << 20;
 pub static DEVICE: Mutex<()> = Mutex::new(());
 type Result<T> = std::result::Result<T, String>;
 pub fn library_folder() -> PathBuf {
+    #[cfg(not(target_os = "macos"))]
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.ancestors().skip(1).take(3).find(|p| {
             (p.join("Cargo.toml").is_file() || Some(*p) == exe.parent())
@@ -44,10 +45,12 @@ fn folder() -> PathBuf {
             .unwrap_or_else(std::env::temp_dir)
             .join("MKVCraft/firmware")
     }
+    #[cfg(target_os = "macos")]
+    let base = crate::macos::application_support();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(not(target_os = "linux"))]
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    base.unwrap_or_else(std::env::temp_dir)
         .join("MKVCraft/firmware")
 }
 
@@ -352,7 +355,7 @@ pub fn sync(dest: &Path, stop: &AtomicBool, progress: impl Fn(usize, usize)) -> 
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn command(exe: &Path) -> Command {
     let mut c = Command::new(exe);
     c.current_dir(exe.parent().unwrap()).stdin(Stdio::null());
@@ -455,7 +458,48 @@ pub(crate) fn parse_info(text: &str) -> Result<Libre> {
 #[cfg(target_os = "linux")]
 pub use crate::linux_libre::libre;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) fn parse_live(text: &str, revision: &str) -> Result<Libre> {
+    // Identification SDF can describe potential support and must never be
+    // presented as live drive-specific evidence.
+    let mut blocks = text
+        .split("[Drive Specific SDF] Embedded Info Strings:")
+        .skip(1);
+    let block = blocks.next().ok_or(
+        "No live LibreDrive report. Check drive permissions and MakeMKV's local SDF data.",
+    )?;
+    if blocks.next().is_some() {
+        return Err("Ambiguous drive report. Refresh and try again.".into());
+    }
+    let section = block.split("\n[").next().unwrap_or_default();
+    if !section
+        .lines()
+        .any(|s| s.trim() == "8000:LibreDrive Information")
+        || section
+            .lines()
+            .filter(|s| s.trim().starts_with("8013:"))
+            .count()
+            != 1
+    {
+        return Err("Missing or conflicting LibreDrive status.".into());
+    }
+    let report = parse_info(&format!("Embedded Info Strings:{section}"))?;
+    let version = report.values[3]
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if !revision.is_empty() && !version.is_empty() && version != revision {
+        return Err(
+            "Firmware revision differs from the selected drive. Refresh and try again.".into(),
+        );
+    }
+    Ok(report)
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::mac_libre::libre;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn libre(d: &Drive) -> Result<Libre> {
     if !cfg!(windows) {
         return Err(
@@ -549,6 +593,10 @@ fn check_fields(d: &Drive, i: Image, report: &Libre) -> Result<()> {
 }
 
 pub fn can_capture(d: &Drive) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::mac_drive::selector(&d.letter) {
+        return false;
+    }
     // Linux may retain the previous sector count after removal. Allow a
     // status query in this ambiguous case. same_drive requires CDS_NO_DISC.
     let candidate = !d.disc_present();

@@ -506,7 +506,13 @@ pub(crate) fn benchmark_device(letter: &str) -> std::io::Result<(std::fs::File, 
     {
         crate::linux_drive::benchmark_device(letter)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let item = crate::mac_drive::selected(crate::mac_native::list(), letter)
+            .map_err(std::io::Error::other)?;
+        crate::mac_native::open(&item)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = letter;
         Err(std::io::ErrorKind::Unsupported.into())
@@ -574,7 +580,14 @@ pub fn optical_drives() -> Vec<Drive> {
     {
         crate::linux_drive::drives()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_native::list()
+            .into_iter()
+            .map(|o| o.drive)
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Vec::new()
     }
@@ -692,6 +705,17 @@ pub fn open_path_logged(path: &Path, log: &mut dyn FnMut(String)) -> Result<Sour
         return UdfFs::open(path).map(|fs|Source::Disc(Arc::new(fs)))
             .map_err(|e|format!("Cannot read {device}. Check disc access in your file manager or open the mounted folder. {e}"));
     }
+    #[cfg(target_os = "macos")]
+    if crate::mac_drive::source_id(path).is_some() {
+        let item = crate::mac_drive::current(path)?;
+        if let Some(dir) = &item.mount {
+            if dir.join("BDMV").is_dir() && std::fs::read_dir(dir).is_ok() {
+                return crate::mac_drive::guarded_folder(item);
+            }
+        }
+        log("Reading optical UDF sectors directly through macOS.".into());
+        return UdfFs::open(path).map(|fs|Source::Disc(Arc::new(fs))).map_err(|e|format!("Cannot read optical data. Check removable volume access or open the mounted folder. {e}"));
+    }
     if let Some(letter) = drive_letter_of(path) {
         let direct_only = crate::image::is_device_path(path);
         if direct_only || optical_drives().iter().any(|d| d.letter == letter) {
@@ -717,15 +741,20 @@ pub fn open_path_logged(path: &Path, log: &mut dyn FnMut(String)) -> Result<Sour
             }
             break;
         }
-        let drive_label = optical_drives()
+        #[cfg(target_os = "macos")]
+        if let Some(item) = crate::mac_drive::mounted_source(crate::mac_native::list(), &root)? {
+            return crate::mac_drive::guarded_folder(item);
+        }
+        let label = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
+        let label = optical_drives()
             .into_iter()
             .find(|d| d.root == root)
-            .map(|d| d.label);
-        let label = drive_label.unwrap_or_else(|| {
-            root.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
+            .map(|d| d.label)
+            .unwrap_or(label);
         return Ok(Source::Disc(Arc::new(OsFs::new(&root, label))));
     }
     if is_video_file(path) {
@@ -907,7 +936,11 @@ pub fn close_tray(letter: &str) -> Result<(), String> {
     {
         crate::linux_drive::tray(letter, true)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_native::tray(letter, true)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Err(format!(
             "Closing the tray of drive {letter} is only available on Windows."
@@ -1020,7 +1053,11 @@ pub fn eject(letter: &str) -> Result<(), String> {
     {
         crate::linux_drive::tray(letter, false)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_native::tray(letter, false)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Err(format!(
             "Ejecting drive {letter} is only available on Windows."

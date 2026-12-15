@@ -184,44 +184,7 @@ fn device_command(file: &File, device: &str) -> Result<Command, String> {
     Ok(c)
 }
 
-fn parse(text: &str, revision: &str) -> Result<firmware::Libre, String> {
-    // Identification SDF can describe potential support and must never be
-    // presented as live drive-specific evidence.
-    let mut blocks = text
-        .split("[Drive Specific SDF] Embedded Info Strings:")
-        .skip(1);
-    let block = blocks.next().ok_or(
-        "No live LibreDrive report. Check drive permissions and MakeMKV's local SDF data.",
-    )?;
-    if blocks.next().is_some() {
-        return Err("Ambiguous drive report. Refresh and try again.".into());
-    }
-    let section = block.split("\n[").next().unwrap_or_default();
-    if !section
-        .lines()
-        .any(|s| s.trim() == "8000:LibreDrive Information")
-        || section
-            .lines()
-            .filter(|s| s.trim().starts_with("8013:"))
-            .count()
-            != 1
-    {
-        return Err("Missing or conflicting LibreDrive status.".into());
-    }
-    let report = firmware::parse_info(&format!("Embedded Info Strings:{section}"))?;
-    let version = report.values[3]
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if !revision.is_empty() && !version.is_empty() && version != revision {
-        return Err(
-            "Firmware revision differs from the selected drive. Refresh and try again.".into(),
-        );
-    }
-    Ok(report)
-}
-
+use crate::firmware::parse_live as parse;
 fn verify_device(d: &Drive) -> Result<(), String> {
     if !linux_drive::optical_name(&d.letter)
         || !linux_drive::drives().contains(d)

@@ -65,6 +65,8 @@ enum Action {
     OpenImage,
     OpenFiles,
     OpenDrive(usize),
+    #[cfg(target_os = "macos")]
+    OpenVolume(crate::macos::Volume),
     CloseDisc,
     Eject,
     CloseTray,
@@ -115,6 +117,10 @@ pub struct App {
     settings: Settings,
     drives: Vec<Drive>,
     drives_rx: Receiver<Vec<Drive>>,
+    #[cfg(target_os = "macos")]
+    volumes_rx: Receiver<Vec<crate::macos::Volume>>,
+    #[cfg(target_os = "macos")]
+    volumes: Vec<crate::macos::Volume>,
     drive_index: usize,
     disc: Option<Disc>,
     source_text: String,
@@ -212,10 +218,25 @@ impl App {
         }
         // Watch for discs going in and out, away from the window's own thread.
         let (tx, drives_rx) = channel();
+        #[cfg(target_os = "macos")]
+        let (volumes_tx, volumes_rx) = channel();
         let wake = ctx.clone();
         std::thread::spawn(move || {
+            #[cfg(target_os = "macos")]
+            let mut last_volumes = Vec::new();
             let mut last: Option<Vec<Drive>> = None;
             loop {
+                #[cfg(target_os = "macos")]
+                {
+                    let volumes = crate::macos::mounted();
+                    if volumes != last_volumes {
+                        if volumes_tx.send(volumes.clone()).is_err() {
+                            break;
+                        }
+                        last_volumes = volumes;
+                        wake.request_repaint();
+                    }
+                }
                 let now = {
                     let Ok(_guard) = crate::firmware::DEVICE.lock() else {
                         break;
@@ -248,6 +269,10 @@ impl App {
             settings,
             drives: Vec::new(),
             drives_rx,
+            #[cfg(target_os = "macos")]
+            volumes_rx,
+            #[cfg(target_os = "macos")]
+            volumes: Vec::new(),
             drive_index: 0,
             disc: None,
             source_text: String::new(),
@@ -435,7 +460,17 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        while let Ok(volumes) = self.volumes_rx.try_recv() {
+            self.volumes = volumes;
+        }
         while let Ok(d) = self.drives_rx.try_recv() {
+            #[cfg(target_os = "macos")]
+            if let Some(old) = self.drives.get(self.drive_index) {
+                if let Some(index) = d.iter().position(|v| v.letter == old.letter) {
+                    self.drive_index = index;
+                }
+            }
             self.drives = d;
             if self.drive_index >= self.drives.len() {
                 self.drive_index = 0;
@@ -477,6 +512,19 @@ impl App {
                     self.log(format!("The disc was taken out of drive {letter}."));
                 }
             }
+        }
+        #[cfg(target_os = "macos")]
+        if !self.busy()
+            && self.disc.as_ref().is_some_and(|disc| {
+                let from = disc.fs.describe();
+                let path = std::path::Path::new(&from);
+                crate::mac_drive::source_id(path).is_some()
+                    && !self.drives.iter().any(|d| d.root == path)
+            })
+        {
+            self.disc = None;
+            self.selection = Node::Disc;
+            self.log("Optical media changed. Reopen the disc to scan it.");
         }
         if self.disc.is_some() && self.scan_shown() {
             self.disc = None;
@@ -907,6 +955,20 @@ impl App {
             return;
         }
         match action {
+            #[cfg(target_os = "macos")]
+            Action::OpenVolume(volume) => {
+                if self.busy() {
+                    return;
+                }
+                if crate::macos::mounted().contains(&volume) {
+                    self.start_scan(vec![volume.path], ctx);
+                } else {
+                    self.message = Some((
+                        "Disc changed".into(),
+                        "Select the mounted disc again.".into(),
+                    ));
+                }
+            }
             Action::OpenFolder => {
                 if let Some(p) = rfd::FileDialog::new()
                     .set_title("Open a disc folder")
@@ -1048,7 +1110,14 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             let file = ui.menu_button("File", |ui| {
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Open video files…   Ctrl+O"))
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(if cfg!(target_os = "macos") {
+                            "Open video files…   ⌘O"
+                        } else {
+                            "Open video files…   Ctrl+O"
+                        }),
+                    )
                     .clicked()
                 {
                     actions.push(Action::OpenFiles);
@@ -1068,6 +1137,8 @@ impl App {
                     actions.push(Action::OpenImage);
                     ui.close();
                 }
+                #[cfg(target_os = "macos")]
+                ui.menu_button("Open mounted disc", |ui| self.mounted_buttons(ui, actions));
                 ui.menu_button("Open disc in drive", |ui| {
                     if self.drives.is_empty() {
                         ui.label("No disc drive found");
@@ -1428,6 +1499,22 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn mounted_buttons(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.volumes.is_empty() {
+            ui.label("No read-only UDF or CD volume detected. Choose a disc folder or image to continue.");
+        }
+        for v in &self.volumes {
+            let label = format!("Open {}   ·   {}", v.path.display(), v.format);
+            if ui
+                .add_enabled(!self.busy_shown(), egui::Button::new(label))
+                .clicked()
+            {
+                actions.push(Action::OpenVolume(v.clone()));
+            }
+        }
+    }
+
     fn home(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let busy = self.busy_shown();
         let p = pal(ui);
@@ -1440,6 +1527,11 @@ impl App {
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(Vec2::new(half, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(half);
+                #[cfg(target_os="macos")]
+                look::card(ui,"Mounted discs and images",|ui|{
+                    self.mounted_buttons(ui,actions);
+                    ui.weak("Mounted images are separate from physical drives.");
+                });
                 look::card(ui, "Source", |ui| {
                     look::field_row(ui, "Drive", |ui| {
                         let text = match self.drives.get(self.drive_index) {
@@ -1462,14 +1554,16 @@ impl App {
                 // The large drive button sits under the Source group, in the middle of the
                 // left half, as in the original's start screen.
                 ui.add_space(12.0);
-                let ready = !busy && self.drives.get(self.drive_index).map(|d| d.disc_present()).unwrap_or(false);
-                ui.vertical_centered(|ui| {
-                    let r = look::big_button(ui, Icon::Disc, if ready { "Open disc" } else { "No disc inserted" }, ready, true);
-                    uitest::mark(ui, "home.big", r.rect);
-                    if r.clicked() {
-                        actions.push(Action::OpenDrive(self.drive_index));
-                    }
-                });
+                if !cfg!(target_os = "macos") || !self.drives.is_empty() {
+                    let ready = !busy && self.drives.get(self.drive_index).map(|d| d.disc_present()).unwrap_or(false);
+                    ui.vertical_centered(|ui| {
+                        let r = look::big_button(ui, Icon::Disc, if ready { "Open disc" } else { "No disc inserted" }, ready, true);
+                        uitest::mark(ui, "home.big", r.rect);
+                        if r.clicked() {
+                            actions.push(Action::OpenDrive(self.drive_index));
+                        }
+                    });
+                }
                 ui.add_space(12.0);
                 look::card(ui, "Other sources", |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -1545,7 +1639,11 @@ impl App {
                             }
                         }
                         None => {
-                            ui.label("This computer has no disc drive, or none is connected.");
+                            if cfg!(target_os="macos") {
+                                ui.label("No optical service detected. Check the drive connection or open a mounted disc folder.");
+                            } else {
+                                ui.label("This computer has no disc drive, or none is connected.");
+                            }
                         }
                     }
                     // The drive saved last time, shown even when it is unplugged: that is the
@@ -2487,7 +2585,11 @@ impl App {
 }
 
 /// The single letter that names a drive, whether it is stored as "E", "E:" or "\\.\E:".
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn letter_of(text: &str) -> Option<&str> {
+    crate::mac_drive::selector(text).then_some(text)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn letter_of(text: &str) -> Option<char> {
     text.chars()
         .find(|c| c.is_ascii_alphabetic())
@@ -2501,6 +2603,10 @@ fn letter_of(text: &str) -> Option<&str> {
 
 /// Whether a source description (`D:\` or `\\.\D:`) is the disc in the drive with this letter.
 fn on_drive(described: &str, letter: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::mac_drive::selector(letter) {
+        return crate::mac_drive::source_id(std::path::Path::new(described)) == Some(letter);
+    }
     #[cfg(target_os = "linux")]
     if crate::linux_drive::optical_name(letter) {
         return described == letter;
@@ -2688,6 +2794,31 @@ impl eframe::App for App {
             return;
         }
         self.poll(&ctx);
+        #[cfg(target_os = "macos")]
+        if !self.busy() && self.message.is_none() && !self.tools.open {
+            let paths = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .take(257)
+                    .map(|file| file.path().to_path_buf())
+                    .collect::<Vec<_>>()
+            });
+            if !paths.is_empty() {
+                if paths.len() <= 256
+                    && paths
+                        .iter()
+                        .all(|p| p.is_absolute() && !p.starts_with("/dev"))
+                {
+                    self.start_scan(paths, &ctx);
+                } else {
+                    self.message = Some((
+                        "Unsupported drop".into(),
+                        "Choose a folder, disc image or up to 256 local video files.".into(),
+                    ));
+                }
+            }
+        }
         let idle = !self.busy();
         self.report.poll(
             &ctx,

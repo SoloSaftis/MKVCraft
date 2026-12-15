@@ -45,6 +45,7 @@ libc = "0.2"
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-csd-adwaita"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 winit = { version = "0.30", default-features = false }
 
 [build-dependencies]

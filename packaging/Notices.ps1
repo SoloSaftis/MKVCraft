@@ -1,15 +1,15 @@
 #requires -Version 7.0
-# Collect the upstream legal files from the exact Windows dependency graph.
+# Collect the upstream legal files from the locked desktop dependency graphs.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
-$packages = foreach ($target in @('x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu')) {
+$packages = foreach ($target in @('x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu','aarch64-apple-darwin')) {
     $graph = cargo metadata --locked --offline --format-version 1 --filter-platform $target | ConvertFrom-Json -Depth 40
     if ($LASTEXITCODE) { throw "Fetch locked dependencies for $target before collecting notices." }
     $graph.packages
 }
 $licenses = [ordered]@{}
 $document = [Text.StringBuilder]::new()
-[void]$document.AppendLine('MKVCraft third-party notices for Windows and Linux x64')
+[void]$document.AppendLine('MKVCraft third-party notices for Windows x64, Linux x64 and macOS Apple Silicon')
 [void]$document.AppendLine('Dependency inventory, including build dependencies. Upstream license choices are shown as declared.')
 [void]$document.AppendLine('Firmware catalogue metadata comes from freemkv/marketing at c02e8419874a7dd7061e31745d0fbaa097d636b6. No firmware images are distributed.')
 [void]$document.AppendLine('Chat provider presets and streaming adapted from Craft Anything (6135cd20).')

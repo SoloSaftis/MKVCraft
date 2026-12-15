@@ -49,6 +49,7 @@
 !/packaging/craft-anything-MIT.txt
 !/packaging/Windows.ps1
 !/packaging/linux.py
+!/packaging/macos.py
 !/packaging/setup_linux.py
 !/packaging/mkvcraft.desktop
 !/packaging/mkvcraft.svg
@@ -62,6 +63,7 @@
 /docs/keys/*
 !/docs/keys/README.md
 !/docs/LINUX.md
+!/docs/MACOS.md
 !/docs/MAINTENANCE.md
 !/docs/DRIVECRAFT.md
 !/docs/screenshots/
@@ -71,3 +73,9 @@
 !/docs/screenshots/mcp.png
 !/docs/screenshots/chat.png
 !/docs/screenshots/ai.png
+
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/apple-silicon.yml

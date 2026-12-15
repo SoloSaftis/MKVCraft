@@ -24,6 +24,14 @@ mod linux_drive;
 #[cfg(target_os = "linux")]
 mod linux_libre;
 mod look;
+#[cfg(any(target_os = "macos", test))]
+mod mac_drive;
+#[cfg(any(target_os = "macos", test))]
+mod mac_libre;
+#[cfg(target_os = "macos")]
+mod mac_native;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 mod mcp;
 mod mcp_access;
 mod mcp_jobs;
@@ -124,6 +132,22 @@ fn command_line(args: &[String]) -> Option<i32> {
                 }
             },
         );
+    }
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|s| s == "--check-libredrive") {
+        if args.len() != 1 {
+            return Some(2);
+        }
+        return Some(match mac_libre::check_helper() {
+            Ok(v) => {
+                println!("Verified MakeMKV {v} Mac diagnostic. No drive was queried.");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
     }
     #[cfg(target_os = "linux")]
     if args.first().is_some_and(|s| s == "--check-libredrive") {
@@ -362,7 +386,7 @@ fn steady_graphics() -> eframe::egui_wgpu::WgpuConfiguration {
                     |a: &wgpu::Adapter| a.get_info().device_type != wgpu::DeviceType::Cpu;
                 adapters
                 .iter()
-                .find(|a| is_hardware(a) && a.get_info().backend == wgpu::Backend::Vulkan)
+                .find(|a| is_hardware(a) && a.get_info().backend == if cfg!(target_os="macos"){wgpu::Backend::Metal}else{wgpu::Backend::Vulkan})
                 .or_else(|| adapters.iter().find(|a| is_hardware(a) && a.get_info().backend == wgpu::Backend::Dx12))
                 .or_else(|| adapters.iter().find(|a| is_hardware(a)))
                 .or_else(|| {

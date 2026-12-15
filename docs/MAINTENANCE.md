@@ -4,6 +4,8 @@
 
 See [DriveCraft](DRIVECRAFT.md) for the native engine, test fixtures and hardware qualification requirements.
 
+See the [Apple Silicon developer plan](MACOS.md) for the Mac preview, native checks and remaining hardware work.
+
 ## Identify the edition
 
 | Edition | Source | Installed app | Embedded firmware |

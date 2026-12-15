@@ -780,7 +780,7 @@ pub fn free_space(path: &Path) -> Option<u64> {
             None
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::ffi::OsStrExt;
         let path = path.ancestors().find(|p| p.exists())?;
@@ -795,7 +795,7 @@ pub fn free_space(path: &Path) -> Option<u64> {
         };
         u64::try_from(u128::from(stats.f_bavail) * u128::from(stats.f_frsize)).ok()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
         None
@@ -1326,6 +1326,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("backup-test-{}", std::process::id()));
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
         fs::create_dir(&root).unwrap();
         let src = root.join("source");
         let dst = root.join("backup");

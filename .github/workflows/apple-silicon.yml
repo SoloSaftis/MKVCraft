@@ -1,0 +1,42 @@
+name: Apple Silicon preview
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-macos
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify native Apple Silicon toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc -vV | grep 'host: aarch64-apple-darwin'
+      - name: Test, build, sign and run offline diagnostics
+        run: python3 packaging/macos.py
+      - name: Verify archived application
+        run: |
+          cd target-macos
+          ditto -c -k --keepParent "MKVCraft.app" MKVCraft-Public-arm64.zip
+          ditto -x -k MKVCraft-Public-arm64.zip verify
+          codesign --verify --strict --verbose=2 "verify/MKVCraft.app"
+          test "$(lipo -archs "verify/MKVCraft.app/Contents/MacOS/MKVCraft")" = arm64
+          shasum -a 256 MKVCraft-Public-arm64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MKVCraft-Public-arm64
+          path: target-macos/MKVCraft-Public-arm64.zip
+          if-no-files-found: error
+          retention-days: 7

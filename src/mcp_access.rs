@@ -102,7 +102,11 @@ impl Access {
 
     pub fn media(&self, name: &str) -> Result<PathBuf, String> {
         if let Some(id) = name.strip_prefix("drive:") {
-            return Ok(self.drive(id)?.letter.into());
+            let drive = self.drive(id)?;
+            #[cfg(target_os = "macos")]
+            return Ok(drive.root);
+            #[cfg(not(target_os = "macos"))]
+            return Ok(drive.letter.into());
         }
         let path = self.read(name)?;
         if path.is_dir() {

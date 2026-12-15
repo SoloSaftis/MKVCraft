@@ -94,6 +94,9 @@ impl Default for Settings {
 }
 
 fn settings_path_for(name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let base = crate::macos::application_support()?;
+    #[cfg(not(target_os = "macos"))]
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)
@@ -110,11 +113,20 @@ pub(crate) fn settings_path() -> Option<PathBuf> {
 }
 
 pub fn videos_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(not(target_os = "macos"))]
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Videos")
+    home.join(if cfg!(target_os = "macos") {
+        "Movies"
+    } else {
+        "Videos"
+    })
 }
 
 impl Settings {
@@ -199,11 +211,15 @@ impl Settings {
         if self.name_template.trim().is_empty() {
             self.name_template = DEFAULT_NAME_TEMPLATE.into();
         }
+        #[cfg(target_os = "macos")]
+        if !crate::mac_drive::selector(&self.drive_letter) {
+            self.drive_letter.clear();
+        }
         #[cfg(target_os = "linux")]
         if !crate::linux_drive::optical_name(&self.drive_letter) {
             self.drive_letter.clear();
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let letter: String = self
                 .drive_letter
@@ -343,6 +359,8 @@ mod tests {
             theme: ThemeChoice::Dark,
             drive_letter: if cfg!(target_os = "linux") {
                 "/dev/sr0"
+            } else if cfg!(target_os = "macos") {
+                "mac-0000000000000001"
             } else {
                 "E"
             }
@@ -366,9 +384,9 @@ mod tests {
         // The remembered drive is a letter, not a sentence.
         let mut junk = Settings::default();
         junk.apply_text("drive_letter = 12bd\n\ndrive_model = \u{7}Model\nkeys_path =   \n");
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         assert_eq!(junk.drive_letter, "B");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert!(junk.drive_letter.is_empty());
         assert_eq!(junk.drive_model, "Model");
         assert_eq!(junk.keys_path, "");

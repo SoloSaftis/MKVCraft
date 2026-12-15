@@ -38,12 +38,37 @@ pub fn is_device_path(path: &Path) -> bool {
 
 impl Image {
     pub fn open(path: &Path) -> io::Result<Image> {
+        #[cfg(target_os = "macos")]
+        if crate::mac_drive::source_id(path).is_some() {
+            let item = crate::mac_drive::current(path).map_err(io::Error::other)?;
+            let (file, len, _) = crate::mac_native::open(&item)?;
+            return Ok(Self::raw(file, len));
+        }
+        #[cfg(target_os = "macos")]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            if !path.symlink_metadata()?.is_file() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            file
+        };
+        #[cfg(not(target_os = "macos"))]
         let file = File::open(path)?;
         if !is_device_path(path) {
             return Ok(Image { file, raw: None });
         }
         let len = device_length(&file).unwrap_or(0);
-        Ok(Image {
+        Ok(Self::raw(file, len))
+    }
+    fn raw(file: File, len: u64) -> Self {
+        Image {
             file,
             raw: Some(Raw {
                 len,
@@ -53,7 +78,7 @@ impl Image {
                 buf_start: 0,
                 buf_len: 0,
             }),
-        })
+        }
     }
 
     /// Size in bytes; 0 when it cannot be told (some drives do not say).
@@ -275,6 +300,29 @@ mod tests {
         assert!(!is_device_path(Path::new(r"C:\discs\film.iso")));
     }
 
+    #[test]
+    fn simulated_optical_reads_span_sector_and_buffer_boundaries() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        let bytes = (0..(CHUNK * 3))
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        file.write_all(&bytes).unwrap();
+        let mut image = Image::raw(file, bytes.len() as u64);
+        for (at, count) in [
+            (2047, 8),
+            (CHUNK - 1, 4000),
+            (CHUNK, CHUNK * 2),
+            (11, 100),
+            (bytes.len() - 3, 3),
+        ] {
+            image.seek(SeekFrom::Start(at as u64)).unwrap();
+            let mut buf = vec![0; count];
+            image.read_exact(&mut buf).unwrap();
+            assert_eq!(buf, bytes[at..at + count]);
+        }
+        assert_eq!(image.read(&mut [0]).unwrap(), 0);
+    }
     #[test]
     fn an_image_file_reads_as_it_is() {
         let path =

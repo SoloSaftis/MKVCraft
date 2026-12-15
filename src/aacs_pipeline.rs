@@ -450,6 +450,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("protected-test-{}", std::process::id()));
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
         fs::create_dir(&root).unwrap();
         let src = root.join("source");
         let dst = root.join("backup");
