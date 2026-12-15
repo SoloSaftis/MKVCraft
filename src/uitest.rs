@@ -184,7 +184,7 @@ fn steps(has_source: bool, can_save: bool) -> Vec<Step> {
     s("click the drive list", Do::Click, 40);
     s("Escape closes the list", Do::Key(egui::Key::Escape), 30);
     s("pointer on the big button", Do::Hover("home.big"), 30);
-    s("pointer on Open disc folder", Do::Hover("home.folder"), 60);
+    s("pointer on Open disc folder", Do::Hover("tool.folder"), 60);
     s("pointer on the log", Do::Hover("log"), 70);
     s(
         "pointer crosses the edge of the log",

@@ -178,3 +178,61 @@ With PowerShell 7 on Windows x64, run `./packaging/Windows.ps1`. This builds the
 For a private Windows build only, use the -OfflinePack switch with a local firmware/pack.sha256 manifest. Each line contains a SHA-256 digest, two spaces and a relative path under Internal Desktop Drives/ or Slim External Drives/. The optional Pioneer/ subdirectory is supported. Only files on the reviewed LibreDrive UHD list are eligible for embedding. The build verifies their checksums. Keep the manifest, binaries and installers/Offline directory private. Ordinary release builds disable bundling.
 
 New public file types and directories need an explicit entry in `.gitignore`. Review staged changes before committing. Do not submit keys, discs, drive serial numbers, firmware dumps, logs or local settings in contributions or bug reports. Use only media and files you are authorized to use. MKVCraft is independent of drive manufacturers and external tool providers.
+
+## Video Optimizer preview
+
+Choose **Video Optimizer** on the top menu or start the app with `--video-optimizer`. Its window runs independently. You can minimize it or close the main app. Cancel an active job before closing the optimizer.
+
+### Requirements
+
+Install a current FFmpeg build with ffprobe. Both programs must be in the same directory. They are separate downloads.
+
+- On Windows, extract the portable app first. Copy ffmpeg.exe and ffprobe.exe from the same trusted FFmpeg distribution into the folder beside MKVCraft.exe or add their bin folder to PATH. The optimizer tests AMD Radeon, NVIDIA NVENC and Intel Quick Sync when available.
+- On macOS, the app checks /opt/homebrew/bin and /usr/local/bin in addition to PATH. It probes Apple VideoToolbox for HEVC. AV1 requires a compatible encoder such as SVT-AV1.
+- On Linux, use your package manager to install FFmpeg. GPU encoders use the displayed VAAPI render node. For this preview the destination must support hard links, such as NTFS, APFS or ext4. Use a local drive.
+
+### Before committing to a long encode
+
+1. Open an MKV and select a new destination. Keep the original for archival use. Existing files are never replaced.
+2. Start with **Balanced**. AV1 can save space on compatible players. HEVC is a practical choice for many 4K TVs. If hardware decoding fails, clear the GPU decoding option. The encoder still uses the selected GPU.
+3. In **Compare a scene**, enter a start time as HH:MM:SS, MM:SS or whole seconds, or move the slider. Choose 1–120 seconds and select **Create & verify sample**. A new folder beside your chosen output holds **Original.mkv** and **Optimized.mkv**. The original excerpt uses stream copy, so both clips can begin slightly earlier at a keyframe. The report shows the measured start and length. Compare both clips in your player before choosing a quality level.
+4. The sample runs the same frame and track verification as the full conversion. Only subtitle tracks with packets in the scene are tested. Chapter and attachment checks require the full copy. A single scene gives a rough size and time estimate.
+5. Choose **Estimate full movie size & time** for a broader estimate. The optimizer converts and verifies short scenes locally. It samples three positions for longer movies or one clip for short files. Results include copied audio and subtitles. The range reflects the scenes tested, not a guaranteed bound. The actual duration can change with scene complexity, load and disk speed. Changing encoder, quality or decoding clears the estimate.
+6. Review free space and the estimated size. If a measured copy would grow, confirm that you still want it or change settings. Select **Optimize full movie** for the entire movie. The progress bar reports each stage separately.
+
+Video compression is lossy. Keep the source for exact grain. Tagged JPEG and PNG covers are copied and checked by hash. Verification checks copied track packet hashes, timestamps, dispositions, chapters, frame timing, dimensions, bit depth and reported HDR values. The first AV1 packet is checked for explicit zero light levels if the first decoded frame omits them. Detected dynamic HDR, Dolby Vision, multiple movie streams and interlacing block conversion. Detection depends on FFmpeg and does not certify subjective quality or player compatibility.
+
+### Reading the results
+
+The preservation table separates planned checks, short samples and a full conversion. A sample does not verify all subtitle packets, chapters or attachments. Check the full conversion row before relying on the results. The hardware decoding row stays at Requested when the backend cannot confirm GPU decoding. Lossy video can change textures even when the reported resolution, bit depth and static HDR metadata match. A failed verification prevents publication.
+
+### Disc information
+
+Scroll down in the home screen’s Info panel below LibreDrive, or open the drive overview. Open folders, images and video files from the File menu or toolbar. Use Refresh after a media change if needed. The volume label and timestamp come from the UDF filesystem when readable. UDF capacity measures the extent through the last partition, not the size of the movie files or the physical maximum of the disc. Protection version and disc bus flags are read from the media independently of the drive flags. The physical profile and layer count depend on the drive and OS interface. Unavailable information is omitted or shown as unknown.
+
+### Applying disc keys
+
+In this local preview, **Apply** retries an open locked disc even if the database path is unchanged. The updater also retries after installing the active database. A readable disc keeps its title selections during an in-place update. An exact disc ID takes priority. If it has no usable entry, MKVCraft checks local entries with the same complete volume label against two distinct protected video units. The label by itself never establishes a match. Every protected unit is still checked during reading. No keys are saved in the application or sent to a server.
+
+Verified update receipts in UpdateState keep a ZIP packaging delay from triggering repeat downloads. Successful updates read the files back and remove temporary recovery copies. If an update fails, preserve the Recovery folder until the inventory has been checked.
+
+### Video Optimizer via MCP
+
+In **Connect an AI client**, enable **Video Optimizer**, select separate read and save folders and copy the configuration into your client. This preview uses the `--allow-optimizer` grant. All operations require `--input`. Saving also requires `--output`. Optical drive, network and UI permissions are unnecessary. Choose folders containing only the files this client should access. Exclude active copies.
+
+Use `video_optimizer` with `{"operation":"inspect","source":"Movie.mkv"}` and poll `job_status` for the list of tested encoders. Use an encoder ID from that result. A sample request for an AMD GPU might look like this.
+
+```json
+{
+  "operation": "sample",
+  "source": "Movie.mkv",
+  "folder": "scene-comparison",
+  "encoder": "av1_vaapi:renderD128",
+  "quality": "balanced",
+  "gpu_decode": true,
+  "start": "00:12:30",
+  "seconds": 15
+}
+```
+
+The output folder must be new. Poll `job_status` for stage progress, verified checks and relative output paths. To cancel, call `stop` with the returned `job_id`. For an automatic estimate, set `operation` to `estimate` and omit folder, start and seconds. For full conversion, use `encode` with a new folder and omit start and seconds. Quality options are `detail`, `balanced` and `smaller`. Existing files stay in place. Keep offline Personal builds private.

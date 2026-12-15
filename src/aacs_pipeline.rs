@@ -44,8 +44,16 @@ pub fn database(path: &str) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-// Only parse the matching row. Text in other languages may not be UTF-8.
-fn lookup(reader: impl Read, id: &[u8]) -> io::Result<Keys> {
+// Exact IDs take precedence. Collect bounded local candidates only for a complete volume label.
+fn lookup(reader: impl Read, id: &[u8], label: &str) -> io::Result<(Keys, bool)> {
+    let mut alternatives = Zeroizing::new(Vec::new());
+    let mut overflow = false;
+    let label = label.trim().as_bytes();
+    let allow_label = (4..=128).contains(&label.len())
+        && label.is_ascii()
+        && !label
+            .iter()
+            .any(|b| b.is_ascii_control() || matches!(b, b'|' | b';'));
     let mut input = BufReader::with_capacity(128 * 1024, reader.take(MAX_DB + 1));
     let mut line = Zeroizing::new(Vec::new());
     let mut keys = Zeroizing::new(Vec::new());
@@ -76,11 +84,35 @@ fn lookup(reader: impl Read, id: &[u8]) -> io::Result<Keys> {
         let lhs = lhs.trim_ascii();
         if lhs.len() != 42
             || !lhs[..2].eq_ignore_ascii_case(b"0x")
-            || !lhs[2..].eq_ignore_ascii_case(expected.as_bytes())
+            || !lhs[2..].iter().all(u8::is_ascii_hexdigit)
         {
             continue;
         }
-        matched = true;
+        let exact = lhs[2..].eq_ignore_ascii_case(expected.as_bytes());
+        let keys = if exact {
+            matched = true;
+            &mut keys
+        } else {
+            if !allow_label || overflow || !keys.is_empty() {
+                continue;
+            }
+            let name = body[1..]
+                .split(|b| matches!(b, b'|' | b';'))
+                .next()
+                .unwrap_or_default()
+                .trim_ascii();
+            if !name
+                .get(..label.len())
+                .is_some_and(|n| n.eq_ignore_ascii_case(label))
+            {
+                continue;
+            }
+            let suffix = &name[label.len()..];
+            if !(suffix.is_empty() || (suffix.starts_with(b" (") && suffix.ends_with(b")"))) {
+                continue;
+            }
+            &mut alternatives
+        };
         let mut in_units = false;
         for field in body
             .split(|b| *b == b';')
@@ -105,6 +137,10 @@ fn lookup(reader: impl Read, id: &[u8]) -> io::Result<Keys> {
                 let mut key = Zeroizing::new([0; 16]);
                 if hex::decode_to_slice(&value[2..], &mut key[..]).is_ok() && !keys.contains(&*key)
                 {
+                    if !exact && keys.len() >= 64 {
+                        overflow = true;
+                        continue;
+                    }
                     if keys.len() >= 256 {
                         return Err(invalid("Too many unit keys for one disc."));
                     }
@@ -113,6 +149,9 @@ fn lookup(reader: impl Read, id: &[u8]) -> io::Result<Keys> {
             }
         }
     }
+    if keys.is_empty() && !overflow && !alternatives.is_empty() {
+        return Ok((alternatives, false));
+    }
     if keys.is_empty() {
         return Err(invalid(if matched {
             "This disc entry has no usable unit keys."
@@ -120,10 +159,54 @@ fn lookup(reader: impl Read, id: &[u8]) -> io::Result<Keys> {
             "This database has no entry for this edition of the disc."
         }));
     }
-    Ok(keys)
+    Ok((keys, true))
 }
 
-fn disc_keys(fs: &dyn DiscFs, path: &str) -> io::Result<Keys> {
+// A volume name alone never establishes identity. Require two different protected
+// units from the largest clip to pass all packet checks with the same candidate.
+fn verify_label(fs: &dyn DiscFs, candidates: Keys) -> io::Result<Keys> {
+    let fail = || invalid("No verified match for this disc edition in the selected database.");
+    let clip = fs
+        .list("BDMV/STREAM")?
+        .into_iter()
+        .filter(|e| {
+            !e.is_dir
+                && e.name.len() == 10
+                && e.name.as_bytes()[..5].iter().all(u8::is_ascii_digit)
+                && e.name.as_bytes()[5..].eq_ignore_ascii_case(b".m2ts")
+        })
+        .max_by_key(|e| e.size)
+        .ok_or_else(fail)?;
+    let mut f = fs.open(&format!("BDMV/STREAM/{}", clip.name))?;
+    let mut count = 0;
+    let mut first = None;
+    let mut preferred = 0;
+    let mut raw = [0; UNIT];
+    let mut clear = Zeroizing::new([0; UNIT]);
+    for _ in 0..(clip.size / UNIT as u64).min(32) {
+        f.read_exact(&mut raw)?;
+        if packets_ok(&raw) {
+            continue;
+        }
+        if first.as_ref() == Some(&raw) {
+            continue;
+        }
+        let mut current = preferred;
+        decode(&raw, &mut *clear, &candidates, &mut current).map_err(|_| fail())?;
+        if count == 0 {
+            first = Some(raw);
+            preferred = current;
+            count = 1;
+        } else if current == preferred {
+            return Ok(Zeroizing::new(vec![candidates[preferred]]));
+        } else {
+            return Err(fail());
+        }
+    }
+    Err(fail())
+}
+
+fn disc_keys(fs: &dyn DiscFs, path: &str) -> io::Result<(Keys, bool)> {
     let db =
         database(path).ok_or_else(|| invalid("Choose a database file in Settings › Disc keys."))?;
     let file = std::fs::File::open(db)?;
@@ -139,7 +222,12 @@ fn disc_keys(fs: &dyn DiscFs, path: &str) -> io::Result<Keys> {
                 .filter(|v| !v.is_empty() && v.len() as u64 <= MAX_ID_FILE)
         })
         .ok_or_else(|| invalid("Cannot read the disc identifier. Check the disc and drive."))?;
-    lookup(file, &Sha1::digest(data))
+    let (keys, exact) = lookup(file, &Sha1::digest(data), &fs.label())?;
+    if exact {
+        Ok((keys, true))
+    } else {
+        Ok((verify_label(fs, keys)?, false))
+    }
 }
 
 pub(crate) fn packets_ok(data: &[u8]) -> bool {
@@ -307,8 +395,13 @@ pub fn open(base: Arc<dyn DiscFs>, path: &str, log: &mut dyn FnMut(String)) -> A
         return base;
     }
     let keys = match disc_keys(base.as_ref(), path) {
-        Ok(keys) => {
-            log("Found matching disc keys. Checking video packets…".into());
+        Ok((keys, exact)) => {
+            log(if exact {
+                "Found matching disc keys. Checking video packets…"
+            } else {
+                "Disc ID differs. Verified a local volume-label match against protected video."
+            }
+            .into());
             keys
         }
         Err(e) => {
@@ -373,13 +466,50 @@ mod tests {
             "00".repeat(16),
             hex::encode(TEST_KEY)
         );
-        let keys = lookup(db.as_bytes(), &id).unwrap();
+        let (keys, exact) = lookup(db.as_bytes(), &id, "").unwrap();
+        assert!(exact);
         assert_eq!(&**keys, &[[0; 16], TEST_KEY]);
-        assert!(lookup(db.as_bytes(), &[0; 20]).is_err());
-        assert!(lookup(db.split("| U").next().unwrap().as_bytes(), &id).is_err());
-        assert!(lookup(&vec![b' '; MAX_ROW as usize + 1][..], &id).is_err());
+        assert!(lookup(db.as_bytes(), &[0; 20], "").is_err());
+        assert!(lookup(db.split("| U").next().unwrap().as_bytes(), &id, "").is_err());
+        assert!(lookup(&vec![b' '; MAX_ROW as usize + 1][..], &id, "").is_err());
     }
 
+    #[test]
+    fn label_requires_distinct_valid_protected_units() {
+        let db = format!(
+            "0x{} = DEMO_A (Title) | U | 1-0x{}\n0x{} = DEMO_A | U | 1-0x{}",
+            "01".repeat(20),
+            "ff".repeat(16),
+            "02".repeat(20),
+            hex::encode(TEST_KEY)
+        );
+        assert!(lookup(db.as_bytes(), &[0; 20], "DEMO").is_err());
+        let (_, exact) = lookup(db.as_bytes(), &[2; 20], "DEMO_A").unwrap();
+        assert!(exact);
+        let candidates = || {
+            let (keys, exact) = lookup(db.as_bytes(), &[0; 20], "demo_a").unwrap();
+            assert!(!exact);
+            keys
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("BDMV/STREAM")).unwrap();
+        let fs = crate::vfs::OsFs::new(root, "DEMO_A".into());
+        let (raw, plain) = fixture();
+        let path = root.join("BDMV/STREAM/00001.m2ts");
+        for data in [
+            [plain.clone(), plain].concat(),
+            [raw.clone(), raw.clone()].concat(),
+        ] {
+            std::fs::write(&path, data).unwrap();
+            assert!(verify_label(&fs, candidates()).is_err());
+        }
+        let mut second = raw.clone();
+        second[UNIT - 1] ^= 1;
+        std::fs::write(path, [raw, second].concat()).unwrap();
+        assert!(verify_label(&fs, Zeroizing::new(vec![[0; 16]])).is_err());
+        assert_eq!(verify_label(&fs, candidates()).unwrap().len(), 1);
+    }
     #[test]
     fn unit_round_trip() {
         let (cipher, plain) = fixture();

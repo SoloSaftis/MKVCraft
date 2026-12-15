@@ -30,7 +30,7 @@ You can also enter a folder path. MKVCraft looks for `keydb.cfg`, `KEYDB.cfg`, `
 
 **Check for updates** contacts FindVUK and compares the published date with the date in your local file when available. This check sends no disc identifier and leaves your files unchanged.
 
-To switch databases, keep the old file until you have checked the new one. Select the new path and click **Apply**. If you replaced a file at the same path, close and reopen the disc. To remove the saved path, click **Clear** and **OK**. The file stays on your computer.
+To switch databases, keep the old file until you have checked the new one. Select the new path and click **Apply**. In the local preview, Apply retries a locked disc even when the path is unchanged. To remove the saved path, click **Clear** and **OK**. The file stays on your computer.
 
 ### Manage languages in 0.4.5
 
@@ -40,9 +40,9 @@ Choose **Download and manage languages…**. Installed editions are included aut
 
 Each archive can use about 24 MB of bandwidth. The app saves languages individually, reports failures and keeps successful updates. Return to the same dialog to add more languages. To switch between installed databases offline, select a language from the installed list and click **Apply**. Reopen a loaded disc after updating the same file.
 
-Standalone downloads go in `Downloads/<language>` beside the settings file. A custom file outside this folder stays unchanged. Indexed collections also maintain the original ZIPs and both manifests. Each language has its own recovery point. Restore in reverse order if rolling back multiple changes. When undoing an addition, move the new database and matching ZIP out of the collection before restoring the earlier manifests.
+Standalone downloads go in `Downloads/<language>` beside the settings file. A custom file outside this folder stays unchanged. Indexed collections also maintain the original ZIPs and both manifests. The preview stores a verified timestamp and checksum for each edition in UpdateState. This keeps the ZIP packaging delay from triggering a repeated download.
 
-Before replacing files, MKVCraft saves the previous set in a `Before-update-…` directory under the collection root or standalone language folder. If interrupted during replacement, close the app, preserve the current files and restore the matching set from one backup. For a collection, restore the CFG to its language folder, the ZIP to Originals and both manifests to the root. Verify the inventory before retrying. The archive has no independent publisher signature check. Downloads require confirmation each time.
+Version 0.4.8 keeps a `Before-update-…` folder per update. The local preview stages the previous files in `Recovery/<language code>-…`, reads the replacements back, and removes the temporary copies after verification. If interrupted during replacement, close the app, preserve the current files and restore the matching set from one backup. For a collection, restore the CFG to its language folder, the ZIP to Originals and both manifests to the root. Verify the inventory before retrying. The archive has no independent publisher signature check. Downloads require confirmation each time.
 
 ## Troubleshooting
 

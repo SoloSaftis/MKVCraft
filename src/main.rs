@@ -14,6 +14,7 @@ mod benchmark_ui;
 mod bits;
 mod codecs;
 mod database_update;
+mod disc_info;
 mod drive_tools;
 mod firmware;
 mod firmware_archive;
@@ -42,6 +43,8 @@ mod mkv;
 mod mmbd;
 mod movie;
 mod names;
+mod optimizer;
+mod optimizer_ui;
 mod rip;
 mod select;
 mod settings;
@@ -403,6 +406,13 @@ fn steady_graphics() -> eframe::egui_wgpu::WgpuConfiguration {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--video-optimizer"] {
+        if let Err(e) = optimizer_ui::open() {
+            eprintln!("Cannot start Video Optimizer: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(code) = command_line(&args) {
         std::process::exit(code);
     }

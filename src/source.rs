@@ -71,7 +71,6 @@ impl ProtectionStatement {
 /// list of features (the answer to "get configuration": an 8-byte head, then features, each a
 /// 4-byte head - number, flags, length - followed by its data). Bounds-checked throughout: a
 /// short or odd answer just leaves the facts empty.
-#[cfg(any(windows, test))]
 pub fn read_features(answer: &[u8], info: &mut DriveInfo) {
     let mut at = 8usize;
     let mut guard = 0;
@@ -162,7 +161,6 @@ pub enum Media {
 
 impl Media {
     /// From the "current profile" number of the drive (the standard list for disc drives).
-    #[cfg(windows)]
     pub fn from_profile(profile: u16) -> (Media, &'static str) {
         match profile {
             0x0008 => (Media::Cd, "CD-ROM"),
@@ -249,7 +247,7 @@ impl Drive {
         if !name.is_empty() {
             s.push_str(&format!(" {name}"));
         }
-        if self.has_disc {
+        if self.disc_present() {
             s.push_str(&format!(
                 " — {}",
                 if self.label.is_empty() {

@@ -132,7 +132,9 @@ impl Plan {
             errors.len()
         );
         if updated > 0 {
-            summary.push_str(" Reopen any loaded disc to use the updates.");
+            summary.push_str(
+                " A locked disc will be checked again when the active database is ready.",
+            );
         }
         if !errors.is_empty() {
             summary.push('\n');
@@ -228,7 +230,7 @@ impl Updates {
         ));
         ui.label("No keys ship with MKVCraft. Only download data you are authorized to use.");
         ui.label(format!("FindVUK ({DB_URL}) receives your IP address and language requests. No disc identifiers or local keys are sent."));
-        ui.label("Each language may download about 24 MB. Replacements are backed up. Changes take effect immediately.");
+        ui.label("Each language may download about 24 MB. Temporary backups are cleared after verification. Failed updates keep recovery files.");
         if plan.items[0].managed() {
             ui.label("Matching ZIPs and both inventory files will also be updated.");
         }

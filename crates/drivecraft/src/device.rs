@@ -136,6 +136,33 @@ impl Backend {
         Ok(revision)
     }
 
+    /// Standard, bounded GET CONFIGURATION and BD READ DISC STRUCTURE only.
+    pub fn media_headers(&self, name: &str) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        use crate::platform::{Bus, Data};
+        let _guard = BUSY.try_lock().map_err(|_| bad("Device busy"))?;
+        let bus = platform::Native::open(name, &Operation::Info(Some(name.into())))?;
+        let mut cfg = vec![0; 4096];
+        let n = bus.send(
+            &[0x46, 0, 0, 0, 0, 0, 0, 16, 0, 0],
+            Data::In(&mut cfg),
+            &mut [0; 64],
+        )?;
+        cfg.truncate(n);
+        let mut di = Vec::new();
+        if matches!(cfg.get(6..8), Some([0, 0x40..=0x43])) {
+            di.resize(80, 0);
+            let n = bus
+                .send(
+                    &[0xad, 1, 0, 0, 0, 0, 0, 0, 0, 80, 0, 0],
+                    Data::In(&mut di),
+                    &mut [0; 64],
+                )
+                .unwrap_or(0);
+            di.truncate(n);
+        }
+        Ok((cfg, di))
+    }
+
     pub fn list(&self) -> io::Result<Vec<String>> {
         platform::list()
     }

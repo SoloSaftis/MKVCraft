@@ -466,6 +466,7 @@ struct LogicalVolume {
 }
 
 struct VolumeSequence {
+    recorded: Option<String>,
     primary_label: Option<String>,
     parts: Vec<(u32, Partition)>,
     logical: Option<(u32, LogicalVolume)>,
@@ -477,6 +478,7 @@ fn parse_volume_sequence(
     mut len: u32,
 ) -> io::Result<VolumeSequence> {
     let mut seq = VolumeSequence {
+        recorded: None,
         primary_label: None,
         parts: Vec::new(),
         logical: None,
@@ -501,6 +503,17 @@ fn parse_volume_sequence(
             TAG_PRIMARY_VOLUME => {
                 if seq.primary_label.is_none() || vdsn >= primary_seq {
                     primary_seq = vdsn;
+                    let year = u16_at(&b, 378)?;
+                    let [month, day, hour, min, sec] = [b[380], b[381], b[382], b[383], b[384]];
+                    seq.recorded = (year > 0
+                        && (1..=12).contains(&month)
+                        && (1..=31).contains(&day)
+                        && hour < 24
+                        && min < 60
+                        && sec < 60)
+                        .then(|| {
+                            format!("{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}")
+                        });
                     seq.primary_label = Some(decode_dstring(get(&b, 24, 32)?));
                 }
             }
@@ -742,6 +755,8 @@ struct Inner {
 
 /// A UDF disc image opened for reading.
 pub struct UdfFs {
+    pub recorded: Option<String>,
+    pub volume_bytes: Option<u64>,
     path: PathBuf,
     image_len: u64,
     label: String,
@@ -784,6 +799,13 @@ impl UdfFs {
             lv.label.clone()
         };
         let fs = UdfFs {
+            recorded: seq.recorded,
+            volume_bytes: parts
+                .iter()
+                .filter(|p| p.blocks > 0)
+                .map(|p| (u64::from(p.start) + u64::from(p.blocks)) * SECTOR64)
+                .max()
+                .filter(|&n| image_len == 0 || n <= image_len),
             path: image.to_path_buf(),
             image_len,
             label,

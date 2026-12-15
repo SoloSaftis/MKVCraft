@@ -19,6 +19,7 @@ pub struct Work {
 pub struct Job {
     id: u64,
     pub cancel: AtomicBool,
+    pub video: crate::optimizer::Job,
     report: Mutex<Value>,
 }
 impl Job {
@@ -72,6 +73,7 @@ impl Work {
         let job = Arc::new(Job {
             id,
             cancel: AtomicBool::new(false),
+            video: Default::default(),
             report: Mutex::new(report.clone()),
         });
         *last = Some(job.clone());
@@ -89,7 +91,11 @@ impl Work {
                 }
                 Err(message) => {
                     r["state"] = json!(if job.stopped() { "cancelled" } else { "failed" });
-                    r["error"] = json!(message);
+                    r["error"] = if job.stopped() {
+                        json!("Cancelled.")
+                    } else {
+                        json!(message)
+                    };
                 }
             }
             drop(permit);
@@ -111,7 +117,27 @@ impl Work {
         let mut r = job.report.lock().unwrap();
         if stop && r["state"] == "running" {
             job.cancel.store(true, Ordering::Relaxed);
+            job.video.cancel();
             r["state"] = json!("stopping");
+        }
+        if r["operation"] == "video_optimizer" {
+            let (stage, f) = job.video.progress.lock().unwrap().clone();
+            if r["state"] == "running" {
+                r["stage"] = json!(stage);
+                r["stage_percent"] = json!((100. * f) as u32);
+            } else {
+                r.as_object_mut().unwrap().remove("stage");
+                r.as_object_mut().unwrap().remove("stage_percent");
+            }
+            let mut checks = job.video.checks.lock().unwrap().clone();
+            if r["result"]["scope"] == "sample" {
+                checks.remove("layout");
+                checks.remove("artwork");
+                if r["result"]["subtitle_tracks_with_packets"] == 0 {
+                    checks.remove("subtitle");
+                }
+            }
+            r["checks"] = json!(checks);
         }
         Ok(r.clone())
     }

@@ -47,6 +47,7 @@ impl Setup {
             }
         }
         for (flag, enabled) in [
+            ("--allow-optimizer", a.optimizer),
             ("--allow-drives", a.drives),
             ("--allow-tray", a.tray),
             ("--allow-ui", a.ui),
@@ -113,6 +114,13 @@ impl Setup {
         );
         ui.add_space(10.);
         ui.strong("Optional permissions");
+        changed |= ui
+            .checkbox(
+                &mut a.optimizer,
+                "Video Optimizer • inspect MKVs, test a scene or convert a copy",
+            )
+            .changed();
+        ui.small("Requires a read folder. Saving samples or full copies also requires a separate output folder.");
         changed |= ui
             .checkbox(&mut a.drives, "Read optical drives and disc information")
             .changed();

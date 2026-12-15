@@ -196,11 +196,15 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
         .map_err(|_| "Cannot replace file. Close other database users.")?;
     Ok(())
 }
-fn commit(dir: &Path, files: Vec<(PathBuf, Vec<u8>, Vec<u8>)>) -> Result<()> {
+fn commit(dir: &Path, code: &str, files: Vec<(PathBuf, Vec<u8>, Vec<u8>)>) -> Result<()> {
     // Keep durable originals for recovery even if power is lost between renames.
+    let recovery = dir.join("Recovery");
+    regular(&recovery)?;
+    fs::create_dir_all(&recovery).map_err(|_| "Cannot create recovery directory.")?;
+    regular(&recovery)?;
     let backup = tempfile::Builder::new()
-        .prefix("Before-update-")
-        .tempdir_in(dir)
+        .prefix(&format!("{code}-"))
+        .tempdir_in(&recovery)
         .map_err(|_| "Cannot create backup.")?;
     for (p, old, _) in &files {
         // Empty old bytes mark a new file. Indexed inputs cannot be empty.
@@ -217,9 +221,18 @@ fn commit(dir: &Path, files: Vec<(PathBuf, Vec<u8>, Vec<u8>)>) -> Result<()> {
     }
     let backup = backup.keep();
     for (i, (p, _, new)) in files.iter().enumerate() {
-        if let Err(e) = write(p, new) {
+        let replaced = write(p, new);
+        let written = i + usize::from(replaced.is_ok());
+        let verify = replaced.and_then(|_| {
+            if read(p, LIMIT)? == *new {
+                Ok(())
+            } else {
+                Err("Read-back mismatch.".into())
+            }
+        });
+        if let Err(e) = verify {
             let mut restored = true;
-            for (path, old, _) in files[..i].iter().rev() {
+            for (path, old, _) in files[..written].iter().rev() {
                 restored &= if old.is_empty() {
                     fs::remove_file(path).is_ok()
                 } else {
@@ -232,6 +245,15 @@ fn commit(dir: &Path, files: Vec<(PathBuf, Vec<u8>, Vec<u8>)>) -> Result<()> {
             ));
         }
     }
+    // A failed write keeps the recovery set. Remove only our own files after verification.
+    for (p, old, _) in &files {
+        if !old.is_empty() {
+            fs::remove_file(backup.join(p.file_name().unwrap()))
+                .map_err(|_| "Update verified. Could not clear temporary recovery files.")?;
+        }
+    }
+    fs::remove_dir(&backup).map_err(|_| "Update verified. Check the recovery directory.")?;
+    let _ = fs::remove_dir(recovery);
     Ok(())
 }
 
@@ -289,29 +311,71 @@ impl Target {
             .map(|v| v.naive_utc())
             .map_err(|_| "Unexpected archive date.".into())
     }
+    // The publisher packs each ZIP several seconds after generating the database.
+    // Compare the verified archive timestamp instead of repeatedly offering that same ZIP.
+    fn receipt(&self) -> PathBuf {
+        self.root
+            .as_deref()
+            .unwrap_or(self.file.parent().unwrap())
+            .join("UpdateState")
+            .join(format!("{}.verified", self.code))
+    }
+    fn current(&self, old: NaiveDateTime, stamp: NaiveDateTime) -> bool {
+        if stamp <= old {
+            return true;
+        }
+        let Ok(state) = read(&self.receipt(), 256) else {
+            return false;
+        };
+        let prefix = format!("{stamp}\n");
+        state.starts_with(prefix.as_bytes())
+            && read(&self.file, LIMIT)
+                .is_ok_and(|data| state == format!("{prefix}{}\n", hash(&data)).as_bytes())
+    }
+    fn remember(&self, stamp: NaiveDateTime, digest: &str) -> Result<()> {
+        let file = self.receipt();
+        regular(&file)?;
+        fs::create_dir_all(file.parent().unwrap())
+            .map_err(|_| "Cannot create update state directory.")?;
+        regular(&file)?;
+        write(&file, format!("{stamp}\n{digest}\n").as_bytes())
+    }
     pub fn status(&self, remote: Result<NaiveDateTime>) -> String {
         match (self.file.is_file(), remote) {
             (_, Err(_)) => "Check failed".into(),
             (false, Ok(_)) => "Available to install".into(),
             (true, Ok(date)) => match self.local() {
-                Ok(old) if date > old => format!("Newer archive • {}", date.date()),
+                Ok(old) if !self.current(old, date) => format!("Newer archive • {}", date.date()),
                 Ok(_) => "Current".into(),
                 Err(_) => "Local date unknown".into(),
             },
         }
     }
     pub fn download(&self, agent: &ureq::Agent) -> Result<bool> {
+        let remote = self.remote(agent).ok();
         if self.file.is_file() {
             let old = self.local()?;
-            if self.remote(agent).is_ok_and(|stamp| stamp <= old) {
+            if remote.is_some_and(|stamp| self.current(old, stamp)) {
                 return Ok(false);
             }
         }
         let zip = super::updates::fetch(&self.url(), 64 * 1024 * 1024)?;
-        self.install(zip)
+        let data = unpack(&zip)?;
+        let digest = hash(&data);
+        let changed = self.install_data(zip, data)?;
+        if let Some(stamp) = remote {
+            if hash(&read(&self.file, LIMIT)?) == digest {
+                self.remember(stamp, &digest)?;
+            }
+        }
+        Ok(changed)
     }
+    #[cfg(test)]
     fn install(&self, zip: Vec<u8>) -> Result<bool> {
         let data = unpack(&zip)?;
+        self.install_data(zip, data)
+    }
+    fn install_data(&self, zip: Vec<u8>, data: Vec<u8>) -> Result<bool> {
         let stamp = date(&data)?;
         let count = rows(&data)?;
         if count < 1000 {
@@ -349,7 +413,7 @@ impl Target {
             if adding {
                 write(&self.file, &data)?;
             } else {
-                commit(dir, vec![(self.file.clone(), old, data)])?;
+                commit(dir, self.code, vec![(self.file.clone(), old, data)])?;
             }
             return Ok(true);
         };
@@ -455,6 +519,7 @@ impl Target {
         replace("Library.json", &hash(&json), &hash(&updated))?;
         commit(
             dir,
+            self.code,
             vec![
                 (arch, original, zip),
                 (index, json, updated),
@@ -521,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn first_install_update_backup_and_reject_invalid() {
+    fn first_install_update_cleanup_and_reject_invalid() {
         let dir = update_fixture();
         let t = Target {
             file: dir.path().join("keydb.cfg"),
@@ -543,12 +608,43 @@ mod tests {
         }
         t.install(packed("keydb.cfg", &new)).unwrap();
         assert!(fs::read(&t.file).unwrap() == new);
-        assert!(dir.path().read_dir().unwrap().flatten().any(|e| fs::read(
-            e.path().join("keydb.cfg")
+        assert!(!dir.path().join("Recovery").exists());
+        let stamp = date(&new).unwrap() + chrono::Duration::seconds(8);
+        assert!(t.status(Ok(stamp)).starts_with("Newer"));
+        t.remember(stamp, &hash(&new)).unwrap();
+        assert_eq!(t.status(Ok(stamp)), "Current");
+        assert!(t
+            .status(Ok(stamp + chrono::Duration::minutes(1)))
+            .starts_with("Newer"));
+        let mut altered = new.clone();
+        altered.push(b' ');
+        fs::write(&t.file, altered).unwrap();
+        assert!(t.status(Ok(stamp)).starts_with("Newer"));
+    }
+    #[test]
+    fn failed_commit_keeps_recovery_set() {
+        let dir = update_fixture();
+        let root = dir.path();
+        let one = root.join("one");
+        fs::write(&one, b"before").unwrap();
+        let bad = root.join("missing/two");
+        assert!(commit(
+            root,
+            "eng",
+            vec![
+                (one.clone(), b"before".to_vec(), b"after".to_vec()),
+                (bad, vec![], b"x".to_vec())
+            ]
         )
-        .ok()
-        .as_ref()
-            == Some(&old)));
+        .is_err());
+        assert_eq!(fs::read(one).unwrap(), b"before");
+        let saved = fs::read_dir(root.join("Recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(saved.join("one")).unwrap(), b"before");
     }
     #[test]
     fn collection_update() {

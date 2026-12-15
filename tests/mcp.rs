@@ -81,14 +81,23 @@ fn stdio_discovers_tools_and_denies_ungranted_access() {
             "scan",
             "screenshot",
             "stop",
-            "ui_test"
+            "ui_test",
+            "video_optimizer"
         ]
     );
     let mut call = |id, name: &str, args: Value| {
         request(id, "tools/call", json!({"name":name,"arguments":args}))
     };
     let caps = call(3, "capabilities", json!({}));
-    for flag in ["input", "output", "drives", "tray", "network", "desktop"] {
+    for flag in [
+        "input",
+        "output",
+        "drives",
+        "tray",
+        "network",
+        "desktop",
+        "optimizer",
+    ] {
         assert_eq!(caps["result"]["structuredContent"][flag], false);
     }
     for (i, (tool, args)) in [
@@ -108,6 +117,14 @@ fn stdio_discovers_tools_and_denies_ungranted_access() {
             "{tool}"
         );
     }
+    assert_eq!(
+        call(
+            20,
+            "video_optimizer",
+            json!({"operation":"inspect","source":"a.mkv"})
+        )["result"]["isError"],
+        true
+    );
     let report = call(10, "firmware_self_test", json!({}));
     assert!(report["result"]["structuredContent"]["report"]
         .as_str()

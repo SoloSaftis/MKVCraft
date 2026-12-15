@@ -124,6 +124,8 @@ pub struct App {
     drive_index: usize,
     disc: Option<Disc>,
     source_text: String,
+    scan_path: PathBuf,
+    retry_database: bool,
     selection: Node,
     output_dir: String,
     log: Vec<String>,
@@ -276,6 +278,8 @@ impl App {
             drive_index: 0,
             disc: None,
             source_text: String::new(),
+            scan_path: PathBuf::new(),
+            retry_database: false,
             selection: Node::Disc,
             output_dir: String::new(),
             log: vec![format!(
@@ -437,6 +441,8 @@ impl App {
         // until reading has taken long enough to be worth showing (see `poll`).
         self.scan_started = Some(Instant::now());
         ctx.request_repaint_after(SCAN_GRACE + std::time::Duration::from_millis(10));
+        self.scan_path = paths[0].clone();
+        self.retry_database = false;
         self.source_text = paths[0].display().to_string();
         self.log(format!("Opening {}", self.source_text));
         let opts = self.settings.scan_options();
@@ -896,6 +902,17 @@ impl App {
         for (label, value) in &rows {
             text.push_str(&format!("{label}: {value}\n"));
         }
+        if let Some(details) = self.report.disc(d) {
+            if let Some(flags) = details.drive_flags {
+                text.push_str(&format!("Drive bus flags: {flags:02X}\n"));
+            }
+            if !details.rows.is_empty() {
+                text.push_str("\nDisc information\n");
+                for (name, value) in &details.rows {
+                    text.push_str(&format!("{name}: {value}\n"));
+                }
+            }
+        }
         text.push_str("\nLibreDrive information\n");
         if let Some(report) = self.report.current(d) {
             for (field, value) in crate::firmware::LABELS.iter().zip(&report.values) {
@@ -1261,6 +1278,15 @@ impl App {
                     self.testing(),
                 );
             }
+            if ui
+                .button("Video Optimizer")
+                .on_hover_text("Create a smaller MKV in an independent process")
+                .clicked()
+            {
+                if let Err(e) = crate::optimizer_ui::launch() {
+                    self.message = Some(("Cannot open Video Optimizer".into(), e.to_string()));
+                }
+            }
             if ui.button("Disc keys").clicked() {
                 self.settings_tab = SettingsTab::Keys;
                 actions.push(Action::Settings);
@@ -1539,17 +1565,16 @@ impl App {
                             None => "No disc drive found".to_string(),
                         };
                         let width = (ui.available_width() - 8.0).clamp(160.0, 420.0);
-                        let combo = egui::ComboBox::from_id_salt("drive").selected_text(text).width(width).show_ui(ui, |ui| {
+                        let combo = egui::ComboBox::from_id_salt("drive").selected_text(&text).width(width).truncate().show_ui(ui, |ui| {
                             for (i, d) in self.drives.iter().enumerate() {
                                 ui.selectable_value(&mut self.drive_index, i, d.list_text());
                             }
                         });
                         uitest::mark(ui, "home.combo", combo.response.rect);
+                        combo.response.on_hover_text(text);
                     });
                     let d = self.drives.get(self.drive_index);
                     look::row(ui, "Type", &d.map(|d| d.media_text()).unwrap_or_else(|| "—".into()));
-                    look::row(ui, "Label", &d.filter(|d| d.has_disc).map(|d| d.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| "—".into()));
-                    look::row(ui, "Protection", "Shown after the disc is opened");
                 });
                 // The large drive button sits under the Source group, in the middle of the
                 // left half, as in the original's start screen.
@@ -1564,22 +1589,6 @@ impl App {
                         }
                     });
                 }
-                ui.add_space(12.0);
-                look::card(ui, "Other sources", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let r = ui.add_enabled(!busy, egui::Button::new("Open disc folder…"));
-                        uitest::mark(ui, "home.folder", r.rect);
-                        if r.clicked() {
-                            actions.push(Action::OpenFolder);
-                        }
-                        if ui.add_enabled(!busy, egui::Button::new("Open disc image…")).clicked() {
-                            actions.push(Action::OpenImage);
-                        }
-                        if ui.add_enabled(!busy, egui::Button::new("Open video files…")).clicked() {
-                            actions.push(Action::OpenFiles);
-                        }
-                    });
-                });
                 ui.add_space(10.);
                 look::card(ui, "Disc keys", |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -1595,86 +1604,108 @@ impl App {
             });
             ui.allocate_ui_with_layout(Vec2::new(half, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(half);
-                look::card(ui, "Info", |ui| {
-                    // The Info group runs the whole height of the start screen, as in the
-                    // original: from here down to the bottom of the screen, less the card's own
-                    // padding (12) and a small gap above the log (6).
-                    ui.set_min_height((bottom - 18.0 - ui.cursor().top()).max(240.0));
-                    if self.scan_shown() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.add(egui::Label::new(format!("Reading {}…", self.source_text)).truncate());
+                look::card(ui, "", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(look::heading("Info", 14.).color(p.strong));
+                        if self.drives.get(self.drive_index).is_some()
+                            && ui.add_enabled(!busy, egui::Button::new("Refresh")).clicked()
+                        {
+                            self.report = Default::default();
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                    let room = (bottom - 18. - ui.cursor().top()).max(100.);
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    egui::ScrollArea::vertical()
+                        .id_salt(("drive_info", self.drive_index))
+                        .auto_shrink([false, false])
+                        .max_height(room)
+                        .show(ui, |ui| {
+                            if self.scan_shown() {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.add(egui::Label::new(format!("Reading {}…", self.source_text)).truncate());
+                                });
+                                return;
+                            }
+                            ui.spacing_mut().item_spacing.y = 1.;
+                            match self.drives.get(self.drive_index) {
+                                Some(d) => {
+                                    let name = d.info.name();
+                                    look::row(ui, "Drive", &format!("{} {}", d.letter, if name.is_empty() { "(the drive gave no name)" } else { &name }));
+                                    if !d.info.firmware.is_empty() {
+                                        look::row(ui, "Firmware", &d.info.firmware);
+                                    }
+                                    if !d.info.bus.is_empty() {
+                                        look::row(ui, "Connection", &d.info.bus);
+                                    }
+                                    let reads = d.info.reads_text();
+                                    if !reads.is_empty() {
+                                        look::row(ui, "Reads", &reads);
+                                    }
+                                    if !self.testing() && !d.info.serial.is_empty() {
+                                        look::row(ui, "Serial no.", &d.info.serial);
+                                    }
+                                    if !d.info.firmware_date.is_empty() {
+                                        look::row(ui, "Firmware date", &d.info.firmware_date);
+                                    }
+                                    // What the drive itself states about the protection standard built
+                                    // into it. Read from its feature list; nothing is tried on the drive.
+                                    if let Some(pr) = d.info.protection {
+                                        look::row(ui, "Drive states", &pr.text());
+                                    }
+                                    if let Some(flags)=self.report.disc(d).and_then(|m|m.drive_flags){
+                                    look::row(ui,"Drive bus flags",&format!("{flags:02X}"));
+                                    }
+                                    look::row(ui, "Disc", &d.media_text());
+                                    if d.lacks_bluray() {
+                                        ui.add(egui::Label::new(RichText::new("This drive does not read Blu-ray discs. A Blu-ray or Ultra HD Blu-ray drive is needed for them.").color(p.warn)).wrap());
+                                    }
+                                }
+                                None => {
+                                    if cfg!(target_os="macos") {
+                                        ui.label("No optical service detected. Check the drive connection or open a mounted disc folder.");
+                                    } else {
+                                        ui.label("This computer has no disc drive, or none is connected.");
+                                    }
+                                }
+                            }
+                            // The drive saved last time, shown even when it is unplugged: that is the
+                            // whole point of remembering it. Every line is what the drive itself stated.
+                            let want = letter_of(&self.settings.drive_letter);
+                            let here = want.is_some() && self.drives.iter().any(|d| letter_of(&d.letter) == want);
+                            if want.is_some() && !here {
+                                let s = &self.settings;
+                                let saved_letter = s.drive_letter.clone();
+                                let saved_maker = s.drive_maker.clone();
+                                let saved_model = s.drive_model.clone();
+                                let saved_firmware = s.drive_firmware.clone();
+                                let saved_serial = s.drive_serial.clone();
+                                let saved_bus = s.drive_bus.clone();
+                                let saved_date = s.drive_firmware_date.clone();
+                                ui.add_space(10.0);
+                                ui.label(look::heading("Saved drive", 13.0).color(p.strong));
+                                for row in [("Drive", saved_letter), ("Manufacturer", saved_maker), ("Model", saved_model),
+                                            ("Firmware", saved_firmware), ("Firmware date", saved_date),
+                                            ("Serial number", if self.testing() { String::new() } else { saved_serial }), ("Connection", saved_bus)] {
+                                    if !row.1.is_empty() {
+                                        look::row(ui, row.0, &row.1);
+                                    }
+                                }
+                                ui.add(egui::Label::new(RichText::new("This drive is not connected right now. These are the details it gave the app the last time it was chosen.").color(p.muted).size(12.0)).wrap());
+                            }
+                            if let Some(d) = self.drives.get(self.drive_index) {
+                                ui.add_space(5.);
+                                ui.separator();
+                                self.report.draw(ui, d);
+                                if d.disc_present() {
+                                    ui.add_space(5.);
+                                    ui.separator();
+                                    ui.label(look::heading("Disc information", 14.).color(p.strong));
+                                    self.report.draw_disc(ui, d);
+                                }
+                            }
                         });
-                        return;
-                    }
-                    ui.spacing_mut().item_spacing.y = 1.;
-                    match self.drives.get(self.drive_index) {
-                        Some(d) => {
-                            let name = d.info.name();
-                            look::row(ui, "Drive", &format!("{} {}", d.letter, if name.is_empty() { "(the drive gave no name)" } else { &name }));
-                            if !d.info.firmware.is_empty() {
-                                look::row(ui, "Firmware", &d.info.firmware);
-                            }
-                            if !d.info.bus.is_empty() {
-                                look::row(ui, "Connection", &d.info.bus);
-                            }
-                            let reads = d.info.reads_text();
-                            if !reads.is_empty() {
-                                look::row(ui, "Reads", &reads);
-                            }
-                            if !self.testing() && !d.info.serial.is_empty() {
-                                look::row(ui, "Serial no.", &d.info.serial);
-                            }
-                            if !d.info.firmware_date.is_empty() {
-                                look::row(ui, "Firmware date", &d.info.firmware_date);
-                            }
-                            // What the drive itself states about the protection standard built
-                            // into it. Read from its feature list; nothing is tried on the drive.
-                            if let Some(pr) = d.info.protection {
-                                look::row(ui, "Drive states", &pr.text());
-                            }
-                            look::row(ui, "Disc", &d.media_text());
-                            if d.lacks_bluray() {
-                                ui.add(egui::Label::new(RichText::new("This drive does not read Blu-ray discs. A Blu-ray or Ultra HD Blu-ray drive is needed for them.").color(p.warn)).wrap());
-                            }
-                        }
-                        None => {
-                            if cfg!(target_os="macos") {
-                                ui.label("No optical service detected. Check the drive connection or open a mounted disc folder.");
-                            } else {
-                                ui.label("This computer has no disc drive, or none is connected.");
-                            }
-                        }
-                    }
-                    // The drive saved last time, shown even when it is unplugged: that is the
-                    // whole point of remembering it. Every line is what the drive itself stated.
-                    let want = letter_of(&self.settings.drive_letter);
-                    let here = want.is_some() && self.drives.iter().any(|d| letter_of(&d.letter) == want);
-                    if want.is_some() && !here {
-                        let s = &self.settings;
-                        let saved_letter = s.drive_letter.clone();
-                        let saved_maker = s.drive_maker.clone();
-                        let saved_model = s.drive_model.clone();
-                        let saved_firmware = s.drive_firmware.clone();
-                        let saved_serial = s.drive_serial.clone();
-                        let saved_bus = s.drive_bus.clone();
-                        let saved_date = s.drive_firmware_date.clone();
-                        ui.add_space(10.0);
-                        ui.label(look::heading("Saved drive", 13.0).color(p.strong));
-                        for row in [("Drive", saved_letter), ("Manufacturer", saved_maker), ("Model", saved_model),
-                                    ("Firmware", saved_firmware), ("Firmware date", saved_date),
-                                    ("Serial number", if self.testing() { String::new() } else { saved_serial }), ("Connection", saved_bus)] {
-                            if !row.1.is_empty() {
-                                look::row(ui, row.0, &row.1);
-                            }
-                        }
-                        ui.add(egui::Label::new(RichText::new("This drive is not connected right now. These are the details it gave the app the last time it was chosen.").color(p.muted).size(12.0)).wrap());
-                    }
-                    if let Some(d) = self.drives.get(self.drive_index) {
-                        ui.add_space(5.);
-                        ui.separator();
-                        self.report.draw(ui, d);
-                    }
                 });
             });
         });
@@ -2150,6 +2181,28 @@ impl App {
     }
 
     /// Puts the settings being edited into use and stores them.
+    // An in-place download leaves the path unchanged. Retry locked media without
+    // losing title selections on a readable disc or interrupting active work.
+    fn request_database_scan(&mut self, ctx: &egui::Context, changed: bool) -> bool {
+        if self.scan.is_some() {
+            self.retry_database = true;
+            return false;
+        }
+        if !self
+            .disc
+            .as_ref()
+            .is_some_and(|d| d.kind != DiscKind::Files && (changed || d.protection.locked))
+        {
+            return false;
+        }
+        if self.busy() {
+            self.retry_database = true;
+            return false;
+        }
+        self.log("Applying the disc database and checking video again…");
+        self.start_scan(vec![self.scan_path.clone()], ctx);
+        true
+    }
     fn apply_settings(&mut self, ctx: &egui::Context) {
         let mut new = self.draft.clone();
         new.clamp();
@@ -2165,11 +2218,8 @@ impl App {
         new.drive_serial = self.settings.drive_serial.clone();
         new.drive_bus = self.settings.drive_bus.clone();
         new.drive_firmware_date = self.settings.drive_firmware_date.clone();
-        let reopen = new.keys_path != self.settings.keys_path
-            && self
-                .disc
-                .as_ref()
-                .is_some_and(|d| d.kind != DiscKind::Files);
+        let changed = new.keys_path != self.settings.keys_path;
+        let reopen = changed || self.settings_tab == SettingsTab::Keys;
         let reselect = new.preferred_language != self.settings.preferred_language
             || new.selection_rule != self.settings.selection_rule;
         let rename = new.name_template != self.settings.name_template;
@@ -2182,8 +2232,13 @@ impl App {
         if !self.testing() {
             self.settings.save();
         }
-        if reopen && !self.busy() {
-            self.start_scan(vec![PathBuf::from(&self.source_text)], ctx);
+        if reopen
+            && !self.testing()
+            && crate::settings::Settings::load().keys_path != self.settings.keys_path
+        {
+            self.message=Some(("Disc keys".into(),"The database selection is active for this session but could not be saved. Check the settings folder permissions.".into()));
+        }
+        if reopen && self.request_database_scan(ctx, changed) {
             return;
         }
         let Some(disc) = self.disc.as_mut() else {
@@ -2224,6 +2279,7 @@ impl App {
         let mut apply = false;
         let mut launch_chat = false;
         if let Some(path) = self.updates.poll_install(ctx) {
+            let changed = self.settings.keys_path != path;
             self.settings.keys_path = path.clone();
             self.draft.keys_path = path;
             if !self.testing() {
@@ -2232,6 +2288,7 @@ impl App {
                     self.updates.save_failed();
                 }
             }
+            self.request_database_scan(ctx, changed);
         }
         // One size for every tab, so the window never jumps when the tab changes: a fixed
         // width, and a body of fixed height between the tabs and the buttons.
@@ -2379,7 +2436,7 @@ impl App {
                         });
                         ui.add_space(6.0);
                         let found = crate::aacs_pipeline::database(&d.keys_path).is_some();
-                        let message = if found { "Database found. Applying a change will reopen the current disc." }
+                        let message = if found { "Database found. Apply retries a locked disc, even if the path is unchanged." }
                             else if d.keys_path.is_empty() { "No file selected. Unprotected discs work without a database." }
                             else { "Database missing. Choose a .cfg file or its folder." };
                         ui.add(egui::Label::new(RichText::new(message).color(if found { p.ok } else { p.muted })).wrap());
@@ -2425,7 +2482,7 @@ impl App {
             });
         });
         if apply {
-            if self.draft.ai.validate().is_err() {
+            if self.draft.ai != self.settings.ai && self.draft.ai.validate().is_err() {
                 self.settings_tab = SettingsTab::Ai;
                 return;
             }
@@ -2794,6 +2851,10 @@ impl eframe::App for App {
             return;
         }
         self.poll(&ctx);
+        if self.retry_database && !self.busy() {
+            self.retry_database = false;
+            self.request_database_scan(&ctx, true);
+        }
         #[cfg(target_os = "macos")]
         if !self.busy() && self.message.is_none() && !self.tools.open {
             let paths = ctx.input(|i| {

@@ -129,6 +129,128 @@ struct Image {
     drive: Option<String>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum VideoTask {
+    Inspect,
+    Estimate,
+    Sample,
+    Encode,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct VideoRequest {
+    /// inspect for available encoders, estimate for three scenes, sample for a comparison, encode for the full movie.
+    operation: VideoTask,
+    /// Relative MKV file in the granted input directory.
+    source: String,
+    /// New output subfolder for sample or encode.
+    folder: Option<String>,
+    /// Exact encoder ID returned by inspect. Required for conversion.
+    encoder: Option<String>,
+    /// detail, balanced (default), or smaller.
+    quality: Option<String>,
+    #[serde(default)]
+    gpu_decode: bool,
+    /// Required for sample. HH:MM:SS, MM:SS or whole seconds.
+    start: Option<String>,
+    /// Requested sample length from 1 to 120 seconds.
+    seconds: Option<u32>,
+}
+impl VideoRequest {
+    fn run(self, a: &Access, j: &jobs::Job) -> Outcome {
+        use crate::optimizer as opt;
+        if !a.optimizer {
+            return Err("Optimizer permission required.".into());
+        }
+        let input = a.read(&self.source)?;
+        let job = &j.video;
+        let m = opt::analyze(job, &input)
+            .map_err(|_| "Cannot inspect this MKV. Check the input and FFmpeg.")?;
+        let encoders =
+            opt::detect(job).map_err(|_| "No working encoder. Check FFmpeg and drivers.")?;
+        let id = |e: &opt::Encoder| match e.device.as_ref().and_then(|d| d.file_name()) {
+            Some(name) => format!("{}:{}", e.codec, name.to_string_lossy()),
+            None => e.codec.to_string(),
+        };
+        if matches!(self.operation, VideoTask::Inspect) {
+            return Ok(
+                json!({"summary":m.summary,"duration_seconds":m.duration,"bytes":m.len,"blocked":m.blocked,
+                "encoders":encoders.iter().map(|e|json!({"id":id(e),"label":e.label()})).collect::<Vec<_>>()}),
+            );
+        }
+        if let Some(reason) = m.blocked.as_ref() {
+            return Err(reason.clone());
+        }
+        let enc = encoders
+            .iter()
+            .find(|e| Some(id(e)) == self.encoder)
+            .ok_or("Choose an encoder ID from inspect.")?;
+        let quality = match self.quality.as_deref().unwrap_or("balanced") {
+            "detail" => 0,
+            "balanced" => 1,
+            "smaller" => 2,
+            _ => return Err("Unknown quality.".into()),
+        };
+        if self.gpu_decode && enc.codec.starts_with("lib") {
+            return Err("GPU decoding requires a GPU encoder.".into());
+        }
+        let gpu = self.gpu_decode;
+        if !matches!(self.operation, VideoTask::Sample)
+            && (self.start.is_some() || self.seconds.is_some())
+        {
+            return Err("Only sample accepts a start or length.".into());
+        }
+        if matches!(self.operation, VideoTask::Estimate) {
+            let e = opt::estimate(job, &m, enc, quality, gpu)
+                .map_err(|_| "Estimate failed. Check the file or encoder.")?;
+            return Ok(
+                json!({"original_bytes":m.len,"estimate":e,"space_change":opt::delta(m.len,e.bytes)}),
+            );
+        }
+        let folder = self.folder.ok_or("Choose a new output folder.")?;
+        let dir = a.create(&folder)?;
+        let result = (|| -> Outcome {
+            if matches!(self.operation, VideoTask::Sample) {
+                let scene = opt::Scene {
+                    start: opt::timestamp(
+                        self.start.as_deref().ok_or("Choose a sample start time.")?,
+                    )?,
+                    length: self.seconds.unwrap_or(15),
+                };
+                scene.validate(m.duration)?;
+                let sample=opt::sample(job,&m,&dir,scene,opt::Settings{encoder:enc,quality,gpu}).map_err(|_|"Sample creation or verification failed. Check the start, encoder and disk space.")?;
+                let path = format!(
+                    "{folder}/{}",
+                    sample.folder.file_name().unwrap().to_string_lossy()
+                );
+                Ok(
+                    json!({"scope":"sample","requested_start":scene.start,"actual_start":sample.actual_start,"duration_seconds":sample.duration,
+                  "frames":sample.frames,"subtitle_tracks_with_packets":sample.subtitle_tracks,"original":format!("{path}/Original.mkv"),"optimized":format!("{path}/Optimized.mkv"),
+                  "original_bytes":sample.original,"optimized_bytes":sample.optimized,"space_change":opt::delta(sample.original,sample.optimized),
+                  "movie_estimate":sample.estimate,"exclusions":["chapters","artwork","attachments"],"video_lossy":true}),
+                )
+            } else {
+                let out = dir.join("Optimized.mkv");
+                opt::encode(job, &m, &out, enc, quality, gpu)
+                    .map_err(|_| "Full conversion or verification failed. Original kept.")?;
+                let bytes = out
+                    .metadata()
+                    .map_err(|_| "Output metadata unavailable.")?
+                    .len();
+                Ok(
+                    json!({"scope":"full","file":format!("{folder}/Optimized.mkv"),"original_bytes":m.len,"optimized_bytes":bytes,
+                    "space_change":opt::delta(m.len,bytes),"video_lossy":true}),
+                )
+            }
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_dir(&dir);
+        }
+        result
+    }
+}
+
 fn tray(a: &Access, drive: String, eject: bool) -> Outcome {
     if !a.tray {
         return Err("Tray commands require --allow-tray.".into());
@@ -151,7 +273,7 @@ impl Server {
         let s = Settings::load();
         reply(Ok(
             json!({"version":env!("CARGO_PKG_VERSION"),"input":a.input.is_some(),"output":a.output.is_some(),
-            "drives":a.drives,"tray":a.tray,"network":a.network,"desktop":a.ui,
+            "optimizer":a.optimizer,"drives":a.drives,"tray":a.tray,"network":a.network,"desktop":a.ui,
             "libmmbd_probe":cfg!(feature="mmbd"),"minimum_title_seconds":s.min_title_seconds,
             "preferred_language":s.preferred_language,"firmware_write":"desktop confirmation only"}),
         ))
@@ -217,6 +339,22 @@ impl Server {
                 .short(move |a| jobs::scan(a, &p.source, true, p.offset))
                 .await,
         )
+    }
+
+    /// Inspect, estimate, create and verify a timestamped MKV sample, or encode a full copy. Poll job_status. Sample starts on the preceding keyframe.
+    #[tool]
+    async fn video_optimizer(&self, Parameters(p): Parameters<VideoRequest>) -> CallToolResult {
+        let a = &self.work.access;
+        if !a.optimizer
+            || a.input.is_none()
+            || (matches!(p.operation, VideoTask::Sample | VideoTask::Encode) && a.output.is_none())
+        {
+            return reply(Err(
+                "Grant --allow-optimizer and --input, plus --output to save a sample or full copy."
+                    .into(),
+            ));
+        }
+        reply(self.work.start("video_optimizer", move |a, j| p.run(a, j)))
     }
 
     /// Start an MKV export to a new folder. Poll job_status until finished.

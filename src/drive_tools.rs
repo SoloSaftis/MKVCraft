@@ -9,35 +9,45 @@ use std::{
     time::Duration,
 };
 
+type ProbeResult = (Result<fw::Libre, String>, crate::disc_info::Details);
 #[derive(Default)]
 pub struct Report {
     drive: Option<Drive>,
     report: Option<Result<fw::Libre, String>>,
-    pending: Option<mpsc::Receiver<Result<fw::Libre, String>>>,
+    media: Option<crate::disc_info::Details>,
+    pending: Option<mpsc::Receiver<ProbeResult>>,
 }
 impl Report {
     pub fn poll(&mut self, ctx: &egui::Context, drive: Option<&Drive>, idle: bool) {
         if self.drive.as_ref() != drive && idle {
             self.drive = drive.cloned();
             self.report = None;
+            self.media = None;
             self.pending = None;
             if let Some(d) = drive.cloned() {
                 let (tx, rx) = mpsc::channel();
                 self.pending = Some(rx);
                 let wake = ctx.clone();
                 std::thread::spawn(move || {
+                    let mut media = Default::default();
                     let result = fw::DEVICE
                         .lock()
                         .map_err(|_| "Drive check unavailable.".to_string())
-                        .and_then(|_lock| fw::libre(&d));
-                    let _ = tx.send(result);
+                        .and_then(|_lock| {
+                            media = crate::disc_info::read(&d);
+                            fw::libre(&d)
+                        });
+                    let _ = tx.send((result, media));
                     wake.request_repaint();
                 });
             }
         }
         if let Some(rx) = &self.pending {
             let result = match rx.try_recv() {
-                Ok(r) => r,
+                Ok((r, media)) => {
+                    self.media = Some(media);
+                    r
+                }
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(100));
                     return;
@@ -46,6 +56,30 @@ impl Report {
             };
             self.pending = None;
             self.report = Some(result)
+        }
+    }
+    pub fn disc(&self, drive: &Drive) -> Option<&crate::disc_info::Details> {
+        if self.drive.as_ref() != Some(drive) {
+            return None;
+        }
+        self.media.as_ref()
+    }
+    pub fn draw_disc(&self, ui: &mut egui::Ui, d: &Drive) {
+        let details = self.disc(d);
+        if !details.is_some_and(|m| m.rows.iter().any(|(key, _)| *key == "Label"))
+            && !d.label.is_empty()
+        {
+            look::row(ui, "Label", &d.label);
+        }
+        if let Some(details) = details {
+            for (name, value) in &details.rows {
+                look::row(ui, name, value);
+            }
+            if details.protection.is_empty() {
+                look::row(ui, "Protection", "Not reported");
+            }
+        } else {
+            ui.weak("Reading disc information…");
         }
     }
     pub fn current(&self, drive: &Drive) -> Option<&fw::Libre> {
@@ -505,6 +539,10 @@ impl Tools {
             self.recommendation(ui, d, report, offline);
             ui.add_space(8.);
             look::card(ui, "", |ui| report.draw(ui, d));
+        }
+        if d.disc_present() {
+            ui.add_space(8.);
+            look::card(ui, "Disc information", |ui| report.draw_disc(ui, d));
         }
         if let Some(plan) = &self.plan {
             ui.add_space(8.);
@@ -1202,6 +1240,7 @@ mod tests {
         let report = Report {
             drive: Some(d.clone()),
             report: Some(Ok(r)),
+            media: None,
             pending: None,
         };
         let token = selection_token(&d);
@@ -1219,6 +1258,7 @@ mod tests {
         let mut report = Report {
             drive: Some(d.clone()),
             report: None,
+            media: None,
             pending: None,
         };
         let mut tools = Tools::default();

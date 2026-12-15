@@ -9,13 +9,14 @@ use std::{
 pub struct Access {
     pub input: Option<PathBuf>,
     pub output: Option<PathBuf>,
+    pub optimizer: bool,
     pub drives: bool,
     pub tray: bool,
     pub network: bool,
     pub ui: bool,
 }
 
-pub const USAGE: &str = "MKVCraft --mcp [--input DIR] [--output DIR] [--allow-drives] [--allow-tray] [--allow-ui] [--allow-network]";
+pub const USAGE: &str = "MKVCraft --mcp [--input DIR] [--output DIR] [--allow-optimizer] [--allow-drives] [--allow-tray] [--allow-ui] [--allow-network]";
 
 impl Access {
     pub fn parse(args: &[String]) -> Result<Self, String> {
@@ -43,6 +44,7 @@ impl Access {
                         return Err("Duplicate folder grant.".into());
                     }
                 }
+                "--allow-optimizer" => a.optimizer = true,
                 "--allow-drives" => a.drives = true,
                 "--allow-tray" => {
                     a.tray = true;
