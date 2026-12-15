@@ -122,6 +122,7 @@ pub struct App {
     #[cfg(target_os = "macos")]
     volumes: Vec<crate::macos::Volume>,
     drive_index: usize,
+    track_picker: crate::track_menu::Picker,
     disc: Option<Disc>,
     source_text: String,
     scan_path: PathBuf,
@@ -276,6 +277,7 @@ impl App {
             #[cfg(target_os = "macos")]
             volumes: Vec::new(),
             drive_index: 0,
+            track_picker: Default::default(),
             disc: None,
             source_text: String::new(),
             scan_path: PathBuf::new(),
@@ -578,6 +580,7 @@ impl App {
                                 egui::TextureOptions::LINEAR,
                             )
                         });
+                        self.track_picker = Default::default();
                         self.disc = Some(disc);
                     }
                     ScanMsg::Done(Err(e)) => {
@@ -1769,6 +1772,25 @@ impl App {
                 }
             });
         });
+        if busy {
+            self.track_picker = Default::default();
+        }
+        if ui
+            .add_enabled(
+                !busy && disc.titles.iter().any(|t| t.selected),
+                egui::Button::new("Audio & subtitles…"),
+            )
+            .on_hover_text("Choose tracks for selected MKV titles")
+            .clicked()
+        {
+            self.track_picker.start(
+                crate::track_menu::disc_rows(&disc.titles),
+                "For selected MKV titles only. Whole-disc backups keep every track.",
+            );
+        }
+        if let Some(rows) = self.track_picker.show(ui.ctx()) {
+            crate::track_menu::apply_disc(&mut disc.titles, rows);
+        }
         if disc.fs.decrypted() && !disc.protection.locked {
             ui.label(
                 RichText::new(

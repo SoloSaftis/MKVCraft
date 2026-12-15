@@ -745,6 +745,9 @@ fn append<W: Write + Seek>(
     // Wait for the first major sync independently on each side of the splice.
     let mut synced = std::collections::BTreeSet::new();
     ep.walk(job, to, stage, |n, t, flags, d| {
+        if remap.is_some_and(|map| !map.contains_key(&n)) {
+            return Ok(());
+        }
         if flags & 127 != 0 {
             return Err(bad(
                 "Laced or special blocks cannot be copied by this preview.",
@@ -814,13 +817,46 @@ fn append<W: Write + Seek>(
         }
         Ok(())
     })?;
-    if ep.truehd.iter().any(|n| !synced.contains(&(*n, true))) {
+    if ep
+        .truehd
+        .iter()
+        .any(|n| remap.is_none_or(|m| m.contains_key(n)) && !synced.contains(&(*n, true)))
+    {
         return Err(bad("Missing TrueHD restart after cut."));
     }
     if !started || (!uncut && (!resumed || (!prefix && start > from && start != ep.keys[0]))) {
         return Err(bad("Missing cut keyframe."));
     }
     Ok(())
+}
+fn selected_header(
+    ep: &Episode,
+    map: Option<&std::collections::BTreeMap<u64, u64>>,
+) -> io::Result<Vec<u8>> {
+    let Some(map) = map.filter(|m| m.len() != ep.kinds.len()) else {
+        return Ok(ep.tracks.clone());
+    };
+    let mut header = Vec::new();
+    fields(&ep.tracks, |id, data| {
+        if id == 0xbf {
+            return Ok(());
+        }
+        if id == 0xae {
+            let mut n = 0;
+            fields(data, |key, v| {
+                if key == 0xd7 {
+                    n = uint(v)?
+                }
+                Ok(())
+            })?;
+            if !map.contains_key(&n) {
+                return Ok(());
+            }
+        }
+        header.extend(el(id, data));
+        Ok(())
+    })?;
+    Ok(header)
 }
 pub fn save(
     job: &Job,
@@ -829,6 +865,17 @@ pub fn save(
     right: usize,
     path: &Path,
     mode: Export,
+) -> io::Result<u64> {
+    save_filtered(job, ep, left, right, path, mode, None)
+}
+pub fn save_filtered(
+    job: &Job,
+    ep: &Episode,
+    left: usize,
+    right: usize,
+    path: &Path,
+    mode: Export,
+    remap: Option<&std::collections::BTreeMap<u64, u64>>,
 ) -> io::Result<u64> {
     check(job)?;
     ep.source.verify()?;
@@ -885,12 +932,13 @@ pub fn save(
         path.parent()
             .ok_or_else(|| bad("Choose a destination folder."))?,
     )?;
+    let tracks = selected_header(ep, remap)?;
     let mut writer = ep.writer(
         BufWriter::new(file.as_file_mut()),
         cut.remap(to),
         &ep.title,
         &cut.chapters(&ep.chapters)?,
-        &ep.tracks,
+        &tracks,
     )?;
     let mut expected = Sha256::new();
     append(
@@ -901,7 +949,7 @@ pub fn save(
         Piece {
             cut,
             offset: 0,
-            remap: None,
+            remap,
             headers: None,
             stage: "Copying original tracks",
             uncut: false,
@@ -912,7 +960,7 @@ pub fn save(
     file.as_file().sync_all()?;
     let saved = Episode::open(file.path(), job)?;
     if saved.duration != cut.remap(to)
-        || saved.tracks != ep.tracks
+        || saved.tracks != tracks
         || saved.art != ep.art
         || saved.chapters != cut.chapters(&ep.chapters)?
         || summary.blocks == 0

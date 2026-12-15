@@ -5,7 +5,10 @@ use std::{
     sync::Arc,
 };
 
+use crate::track_menu::Row;
+#[derive(Clone)]
 pub struct Plan {
+    pub rows: Vec<Row>,
     pub items: Vec<Arc<Episode>>,
     template: usize,
     maps: Vec<BTreeMap<u64, u64>>,
@@ -21,7 +24,7 @@ pub enum Selection {
 
 struct Track {
     num: u64,
-    label: String,
+    row: Option<Row>,
     signature: Vec<u8>,
     hevc: Option<Vec<u8>>,
 }
@@ -63,13 +66,28 @@ fn tracks(ep: &Episode) -> io::Result<Vec<Track>> {
             }
             Ok(())
         })?;
+        let mut row = Row::new(num, ep.kinds[&num] == Kind::Audio, &lang, &codec);
+        row.default = true;
+        fields(entry, |k, v| {
+            match k {
+                0x536e => row.title = String::from_utf8_lossy(&v[..v.len().min(128)]).into_owned(),
+                0x88 => row.default = uint(v)? != 0,
+                0x55aa => row.forced = uint(v)? != 0,
+                0x55ae => row.original |= uint(v)? != 0,
+                0x55af => row.commentary = uint(v)? != 0,
+                0xe1 => fields(v, |key, val| {
+                    if key == 0x9f {
+                        row.channels = uint(val)? as u32
+                    }
+                    Ok(())
+                })?,
+                _ => (),
+            }
+            Ok(())
+        })?;
         tracks.push(Track {
             num,
-            label: format!(
-                "#{num} {} {}",
-                lang,
-                codec.trim_start_matches("A_").trim_start_matches("S_")
-            ),
+            row: (num != ep.video).then_some(row),
             signature,
             hevc: config,
         });
@@ -133,7 +151,7 @@ fn layout(items: Vec<Arc<Episode>>) -> io::Result<Plan> {
     let master = tracks(&items[template])?;
     let mut maps = vec![];
     let mut headers = vec![];
-    let mut gaps = vec![];
+
     let mut previous = master
         .iter()
         .find(|t| t.num == items[template].video)
@@ -158,24 +176,27 @@ fn layout(items: Vec<Arc<Episode>>) -> io::Result<Plan> {
                 previous = track.hevc;
             }
         }
-        gaps.push(
-            master
-                .iter()
-                .filter(|t| !used.contains(&t.num))
-                .map(|t| t.label.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
         maps.push(map);
         headers.push(config);
     }
-    Ok(Plan {
+    let rows = master
+        .into_iter()
+        .filter_map(|t| t.row)
+        .map(|mut row| {
+            row.partial = maps.iter().any(|m| !m.values().any(|&v| v == row.id));
+            row
+        })
+        .collect();
+    let mut plan = Plan {
+        rows: vec![],
         items,
         template,
         maps,
         headers,
-        gaps,
-    })
+        gaps: vec![],
+    };
+    plan.select(rows)?;
+    Ok(plan)
 }
 pub fn prepare(job: &Job, paths: &[PathBuf]) -> io::Result<Plan> {
     if !(2..=64).contains(&paths.len()) {
@@ -212,6 +233,43 @@ pub fn prepare(job: &Job, paths: &[PathBuf]) -> io::Result<Plan> {
     layout(items)
 }
 impl Plan {
+    pub fn select(&mut self, rows: Vec<Row>) -> io::Result<()> {
+        let mut gaps = Vec::new();
+        for (i, map) in self.maps.iter().enumerate() {
+            let present: BTreeSet<_> = map.values().copied().collect();
+            if rows.iter().any(|r| r.audio && present.contains(&r.id))
+                && !rows
+                    .iter()
+                    .any(|r| r.audio && r.keep && present.contains(&r.id))
+            {
+                return Err(bad(&format!(
+                    "Keep an audio track available in episode {}.",
+                    i + 1
+                )));
+            }
+            gaps.push(
+                rows.iter()
+                    .filter(|r| r.keep && !present.contains(&r.id))
+                    .map(|r| format!("#{} {} {}", r.id, r.language, r.codec))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        self.rows = rows;
+        self.gaps = gaps;
+        Ok(())
+    }
+    pub fn selected_map(&self, i: usize, preview: bool) -> BTreeMap<u64, u64> {
+        let mut map = self.maps[i].clone();
+        map.retain(|_, dst| !self.rows.iter().any(|r| !r.keep && r.id == *dst));
+        if preview {
+            for (src, dst) in &mut map {
+                *dst = *src
+            }
+        }
+        map
+    }
+
     pub fn initial(&self) -> Vec<Selection> {
         self.items
             .iter()
@@ -311,12 +369,13 @@ pub fn save_movie(
     let mut temp = tempfile::Builder::new()
         .suffix(".mkv")
         .tempfile_in(folder)?;
+    let tracks = selected_header(master, Some(&plan.selected_map(plan.template, true)))?;
     let mut writer = first.writer(
         BufWriter::new(temp.as_file_mut()),
         duration,
         &title,
         &chapters,
-        &master.tracks,
+        &tracks,
     )?;
     let mut expected = Sha256::new();
     for (i, ep) in plan.items.iter().enumerate() {
@@ -336,7 +395,7 @@ pub fn save_movie(
             Piece {
                 cut,
                 offset: starts[i],
-                remap: Some(&plan.maps[i]),
+                remap: Some(&plan.selected_map(i, false)),
                 headers: plan.headers[i].as_deref(),
                 stage: &stage,
                 uncut: start == end,
@@ -350,7 +409,7 @@ pub fn save_movie(
     job.status("Checking season chapters and tracks", 0.);
     let saved = Episode::open(temp.path(), job)?;
     if saved.duration != duration
-        || saved.tracks != master.tracks
+        || saved.tracks != tracks
         || saved.art != first.art
         || saved.chapters != chapters
         || saved.source.len != summary.bytes
@@ -415,4 +474,54 @@ mod tests {
         assert!(save_movie(&job, &plan, &choices, &names, &dir.join("cancelled.mkv")).is_err());
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires two compatible MKV excerpts with TrueHD, AC3 and subtitles"]
+fn filtered_tracks_season() -> io::Result<()> {
+    let paths =
+        ["TRACK_FIRST", "TRACK_SECOND"].map(|v| PathBuf::from(std::env::var_os(v).unwrap()));
+    let dir = tempfile::tempdir()?;
+    let job = Job::default();
+    let mut p = prepare(&job, &paths)?;
+    let names = ["First".into(), "Second".into()];
+    let mut rows = p.rows.clone();
+    for r in &mut rows {
+        r.keep = false
+    }
+    assert!(p.select(rows.clone()).is_err());
+    for (i, codec) in ["Dolby TrueHD", "Dolby Digital"].iter().enumerate() {
+        let mut selected = rows.clone();
+        selected
+            .iter_mut()
+            .find(|r| r.codec == *codec)
+            .unwrap()
+            .keep = true;
+        if i == 0 {
+            selected
+                .iter_mut()
+                .rev()
+                .find(|r| !r.audio && !r.partial)
+                .unwrap()
+                .keep = true;
+        }
+        p.select(selected)?;
+        let output = dir.path().join(format!("film{i}.mkv"));
+        save_movie(&job, &p, &[Selection::NoIntro], &names, &output)?;
+        let filtered = Episode::open(&output, &job)?;
+        assert_eq!(filtered.kinds.len(), 3 - i);
+        assert_eq!(filtered.truehd.len(), 1 - i);
+        let preview = dir.path().join(format!("join{i}.mkv"));
+        save_filtered(
+            &job,
+            &p.items[0],
+            1,
+            2,
+            &preview,
+            Export::Preview,
+            Some(&p.selected_map(0, true)),
+        )?;
+        assert_eq!(Episode::open(&preview, &job)?.kinds, filtered.kinds);
+    }
+    Ok(())
 }

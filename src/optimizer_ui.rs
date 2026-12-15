@@ -80,6 +80,7 @@ enum Event {
 }
 #[derive(Default)]
 struct Window {
+    picker: crate::track_menu::Picker,
     tab: Tab,
     season: SeasonPane,
     intro: IntroPane,
@@ -493,7 +494,7 @@ impl Window {
                 "Video is lossy. Fine detail and film grain can change.",
             );
             ui.label(
-                "The original stays untouched. Audio and subtitles are copied without re-encoding.",
+                "The original stays untouched. Selected audio and subtitles are copied without re-encoding.",
             );
             ui.separator();
             let active = self.task.is_some();
@@ -670,7 +671,13 @@ impl Window {
                     }
                 });
                 if let Some(m) = &self.media {
-                    ui.label(&m.summary);
+                    ui.label(format!("Source · {}", m.summary));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Audio & subtitles…").clicked() {
+                            self.picker.start(m.tracks.clone(), "Keep checked tracks in the estimate, sample and finished MKV. Your source stays unchanged.");
+                        }
+                        ui.label(format!("Keeping {}", crate::track_menu::summary(&m.tracks)));
+                    });
                     if let Some(reason) = &m.blocked {
                         ui.colored_label(p.warn, reason);
                     }
@@ -793,6 +800,32 @@ impl Window {
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.poll(ui.ctx());
+        if let Some(rows) = self.picker.show(ui.ctx()) {
+            match self.tab {
+                Tab::Optimize => {
+                    if let Some(m) = self.media.as_mut() {
+                        Arc::make_mut(m).tracks = rows;
+                        self.invalidate();
+                    }
+                }
+                Tab::Season => {
+                    if let Some(plan) = self.season.plan.as_mut() {
+                        match Arc::make_mut(plan).select(rows) {
+                            Ok(()) => {
+                                self.season.invalidate();
+                                self.note.clear();
+                                self.error = false;
+                            }
+                            Err(e) => {
+                                self.note = e.to_string();
+                                self.error = true;
+                            }
+                        }
+                    }
+                }
+                Tab::Intro => (),
+            }
+        }
         egui::Panel::top("optimizer_tabs").show(ui, |ui| {
             ui.add_enabled_ui(self.task.is_none(), |ui| {
                 ui.horizontal(|ui| {
@@ -1168,6 +1201,14 @@ impl Window {
                     ui.label(format!("{} episodes", state.paths.len()));
                     scan = ui.add_enabled((2..=64).contains(&state.paths.len()), egui::Button::new("Check tracks & find intros").min_size(egui::vec2(205., 32.))).clicked();
                 });
+                if let Some(plan) = &state.plan {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Audio & subtitles…").clicked() {
+                            self.picker.start(plan.rows.clone(), "Keep checked tracks across the season and in join previews. Check for gaps before saving.");
+                        }
+                        ui.label(format!("Keeping {}", crate::track_menu::summary(&plan.rows)));
+                    });
+                }
                 ui.weak("Select 2–64 finished MKVs. Files are added in number order. Move the episode with the opening you want to the top before scanning.");
             });
             ui.add_space(10.);
@@ -1318,7 +1359,10 @@ impl Window {
                     optimizer::size(plan.total() - saved),
                     optimizer::size(saved)
                 ));
-                ui.label("Video, audio and subtitles are copied without encoding. Uses the first cover and replaces existing chapters and container tags. TrueHD can have a brief gap at a cut.");
+                if plan.rows.iter().any(|r| !r.keep) {
+                    ui.weak("This estimate counts intro cuts only. Removing tracks saves additional space.");
+                }
+                ui.label("Video and selected tracks are copied without encoding. Uses the first cover and replaces existing chapters and container tags. TrueHD can have a brief gap at a cut.");
                 if plan.missing() {
                     ui.colored_label(p.warn, "Missing audio or subtitle tracks will have gaps. Check the episode list above.");
                 }
@@ -1340,17 +1384,19 @@ impl Window {
                     .map_err(|e| e.to_string())
             });
         } else if let Some((i, l, r)) = preview {
+            let map = state.plan.as_ref().unwrap().selected_map(i, true);
             let ep = state.plan.as_ref().unwrap().items[i].clone();
             state.preview = None;
             self.start("Creating join preview", move |job| {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-                intro::save(
+                intro::save_filtered(
                     job,
                     &ep,
                     l,
                     r,
                     &dir.path().join("Join.mkv"),
                     intro::Export::Preview,
+                    Some(&map),
                 )
                 .map_err(|e| e.to_string())?;
                 Ok(Event::SeasonJoin(i, dir))

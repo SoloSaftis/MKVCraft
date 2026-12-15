@@ -49,6 +49,7 @@ mod rip;
 mod select;
 mod settings;
 mod source;
+mod track_menu;
 mod ts;
 mod udf;
 mod ui;

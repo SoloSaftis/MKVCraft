@@ -251,6 +251,12 @@ Matching, preview creation, cutting and verification run inside MKVCraft. The ed
 
 This preview targets single-video, millisecond-scale MKVCraft files with ordinary SimpleBlocks. Laced blocks, BlockGroups, linked segments and nested or ordered chapters are unsupported. Files with no compatible Dolby Digital track can still use manual keyframe selection. Review each episode separately.
 
+### Audio & subtitles
+
+Open **Audio & subtitles** after opening an MKV in Video Optimization, checking episodes in Season Movie or selecting disc titles for MKV export. Check the languages to keep, then adjust individual tracks. **Recommended only** picks one audio track per title. It favors coverage across episodes, main audio, original-language tags, lossless formats and channel count. Default playback alone cannot identify the original language. **Forced only** keeps subtitle tracks marked forced. It cannot extract forced lines embedded in a full subtitle track.
+
+**Apply selection** updates new estimates, samples, join previews and exports. Reopen the selector to change your choices. The source files stay unchanged. A whole-disc backup always includes every track.
+
 ### Season Movie
 
 Open **Video Optimizer → Season Movie**. Add 2–64 finished MKVCraft episodes. Check their order and edit the chapter names. The first episode stays complete, including its opening. **Check tracks & find intros** compares later episodes to the first using local audio fingerprints and chapter timing. Choose a range yourself if needed. **No intro** keeps that episode intact.

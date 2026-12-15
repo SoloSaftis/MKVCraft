@@ -390,7 +390,9 @@ fn movie(s: &Value) -> bool {
     s["codec_type"] == "video" && !cover(s)
 }
 
+#[derive(Clone)]
 pub struct Media {
+    pub tracks: Vec<crate::track_menu::Row>,
     file: PathBuf,
     pub len: u64,
     modified: std::time::SystemTime,
@@ -401,6 +403,17 @@ pub struct Media {
     pub blocked: Option<String>,
 }
 impl Media {
+    fn keeps(&self, i: usize) -> bool {
+        !self.tracks.iter().any(|r| r.id == i as u64 && !r.keep)
+    }
+    fn map_sample(&self, c: &mut Command) {
+        c.args(["-map", &format!("0:{}", self.video)]);
+        for i in 0..self.streams().len() {
+            if self.tracks.iter().any(|r| r.id == i as u64 && r.keep) {
+                c.args(["-map", &format!("0:{i}")]);
+            }
+        }
+    }
     pub fn checklist(&self) -> Vec<(&'static str, String)> {
         let v = &self.streams()[self.video];
         let depth = match v["pix_fmt"].as_str() {
@@ -427,7 +440,8 @@ impl Media {
             let count = self
                 .streams()
                 .iter()
-                .filter(|t| t["codec_type"] == kind)
+                .enumerate()
+                .filter(|(i, t)| self.keeps(*i) && t["codec_type"] == kind)
                 .count();
             if count > 0 {
                 rows.push((
@@ -436,7 +450,12 @@ impl Media {
                 ));
             }
         }
-        for t in self.streams().iter().filter(|t| t["codec_type"] == "audio") {
+        for t in self
+            .output_order()
+            .into_iter()
+            .map(|i| &self.streams()[i])
+            .filter(|t| t["codec_type"] == "audio")
+        {
             let name = match t["codec_name"].as_str() {
                 Some("truehd" | "eac3" | "dts" | "flac") => t["profile"]
                     .as_str()
@@ -481,7 +500,9 @@ impl Media {
     // Matroska muxers write new attachments last. Compare in the same
     // order without changing the order of any playable tracks.
     fn output_order(&self) -> Vec<usize> {
-        let mut order: Vec<_> = (0..self.streams().len()).collect();
+        let mut order: Vec<_> = (0..self.streams().len())
+            .filter(|&i| self.keeps(i))
+            .collect();
         order.sort_by_key(|&i| cover(&self.streams()[i]));
         order
     }
@@ -608,7 +629,43 @@ pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
     };
     let summary=format!("{} × {}  ·  {}  ·  {}-bit  ·  {hdr}  ·  {}  ·  {}\n{} audio tracks ({})  ·  {} subtitles  ·  {} chapters",
         v["width"],v["height"],v["codec_name"].as_str().unwrap_or("?").to_uppercase(),if v["pix_fmt"]=="yuv420p10le"{10}else{8},clock(duration),size(m.len()),audio.len(),if names.is_empty(){"none".into()}else{names.join(", ")},subs,info["chapters"].as_array().map_or(0,Vec::len));
+    let choices = tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let audio = match t["codec_type"].as_str()? {
+                "audio" => true,
+                "subtitle" => false,
+                _ => return None,
+            };
+            let codec = t["codec_name"].as_str().unwrap_or("Unknown");
+            let profile = t["profile"]
+                .as_str()
+                .filter(|p| p.contains("Atmos") || p.contains("DTS-HD"))
+                .unwrap_or(codec);
+            let mut r = crate::track_menu::Row::new(
+                i as u64,
+                audio,
+                t["tags"]["language"].as_str().unwrap_or("und"),
+                profile,
+            );
+            r.title = t["tags"]["title"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(64)
+                .collect();
+            r.channels = t["channels"].as_u64().unwrap_or(0) as u32;
+            let d = &t["disposition"];
+            r.original |= d["original"] == 1;
+            r.default = d["default"] == 1;
+            r.forced = d["forced"] == 1;
+            r.commentary = d["comment"] == 1;
+            Some(r)
+        })
+        .collect();
     Ok(Media {
+        tracks: choices,
         file,
         len: m.len(),
         modified: m.modified().map_err(|e| e.to_string())?,
@@ -762,7 +819,7 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
     let mut first = None;
     let mut last = 0.;
     let mut pictures = vec![0usize; m.streams().len()];
-    let mut out_index = vec![0usize; m.streams().len()];
+    let mut out_index = vec![usize::MAX; m.streams().len()];
     for (out, i) in m.output_order().into_iter().enumerate() {
         out_index[i] = out;
     }
@@ -821,6 +878,9 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
             }
         } else if line.starts_with("packet|") && i != m.video {
             let stream = m.streams().get(i).ok_or("Invalid stream number.")?;
+            if out_index[i] == usize::MAX {
+                return Ok(());
+            }
             if cover(stream) {
                 pictures[i] += 1;
             }
@@ -838,6 +898,9 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
         return Err("No decodable video frames.".into());
     }
     for (i, t) in m.streams().iter().enumerate() {
+        if !m.keeps(i) {
+            continue;
+        }
         if cover(t) && pictures[i] != 1 {
             return Err("Expected one packet per cover image.".into());
         }
@@ -1033,13 +1096,8 @@ pub fn sample(
     let mut c = tool("ffmpeg");
     c.args(["-nostdin", "-n", "-xerror", "-ss", &scene.start.to_string()]);
     input(&mut c, &m.file);
+    m.map_sample(&mut c);
     c.args([
-        "-map",
-        &format!("0:{}", m.video),
-        "-map",
-        "0:a?",
-        "-map",
-        "0:s?",
         "-map_chapters",
         "-1",
         "-c",
@@ -1174,13 +1232,8 @@ pub fn estimate(job: &Job, m: &Media, enc: &Encoder, q: usize, gpu: bool) -> Res
             &format!("{:.3}", m.duration * point),
         ]);
         input(&mut c, &m.file);
+        m.map_sample(&mut c);
         c.args([
-            "-map",
-            &format!("0:{}", m.video),
-            "-map",
-            "0:a?",
-            "-map",
-            "0:s?",
             "-map_chapters",
             "-1",
             "-c",
@@ -1267,6 +1320,9 @@ pub fn encode(
     input(&mut c, &m.file);
     let mut covers = Vec::new();
     for (i, stream) in m.streams().iter().enumerate() {
+        if !m.keeps(i) {
+            continue;
+        }
         if cover(stream) {
             let name = stream["tags"]["filename"].as_str().unwrap_or("");
             if name.is_empty()
@@ -1306,7 +1362,7 @@ pub fn encode(
         native,
     );
     for (offset, (art, path)) in covers.iter().enumerate() {
-        let out = m.streams().len() - covers.len() + offset;
+        let out = m.output_order().len() - covers.len() + offset;
         c.arg("-attach").arg(path);
         for tag in ["filename", "mimetype", "title", "language"] {
             if let Some(value) = art["tags"][tag].as_str() {
@@ -1315,7 +1371,13 @@ pub fn encode(
             }
         }
     }
-    for (i, stream) in m.streams().iter().filter(|s| !cover(s)).enumerate() {
+    for (i, stream) in m
+        .output_order()
+        .into_iter()
+        .map(|i| &m.streams()[i])
+        .filter(|s| !cover(s))
+        .enumerate()
+    {
         c.arg(format!("-disposition:{i}"))
             .arg(if stream["disposition"]["default"] == 1 {
                 "+default"
@@ -1669,4 +1731,54 @@ mod tests {
         assert_eq!(report.get("encode"), Some(&true));
         assert!(encode(&job, &m, &dest, encoder, 1, gpu).is_err());
     }
+}
+
+#[test]
+#[ignore = "requires an MKV excerpt with TrueHD and subtitles, plus VAAPI AV1"]
+fn filtered_tracks_optimizer() -> Result<()> {
+    let job = Job::default();
+    let src = PathBuf::from(std::env::var_os("TRACK_FIRST").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = analyze(&job, &src)?;
+    let enc = detect(&job)?
+        .into_iter()
+        .find(|e| e.codec == "av1_vaapi")
+        .unwrap();
+    for r in &mut m.tracks {
+        r.keep = r.codec.to_lowercase().contains("truehd")
+    }
+    m.tracks.iter_mut().rev().find(|r| !r.audio).unwrap().keep = true;
+    assert_eq!(
+        m.output_order().len(),
+        3 + m
+            .streams()
+            .iter()
+            .filter(|s| cover(s) || s["codec_type"] == "attachment")
+            .count()
+    );
+    assert!(estimate(&job, &m, &enc, 1, true)?.bytes > 0);
+    let clip = sample(
+        &job,
+        &m,
+        dir.path(),
+        Scene {
+            start: 2,
+            length: 5,
+        },
+        Settings {
+            encoder: &enc,
+            quality: 1,
+            gpu: true,
+        },
+    )?;
+    for name in ["Original.mkv", "Optimized.mkv"] {
+        assert_eq!(analyze(&job, &clip.folder.join(name))?.tracks.len(), 2);
+    }
+    let dst = dir.path().join("Full.mkv");
+    encode(&job, &m, &dst, &enc, 1, true)?;
+    let result = analyze(&job, &dst)?;
+    assert_eq!(result.tracks.len(), 2);
+    assert!(result.tracks[0].lossless);
+    assert_eq!(result.tracks[1].language, m.tracks.last().unwrap().language);
+    Ok(())
 }
