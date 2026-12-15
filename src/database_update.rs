@@ -502,9 +502,27 @@ mod tests {
             16
         );
     }
+    fn update_fixture() -> tempfile::TempDir {
+        // macOS may expose the temporary directory through /var or /tmp symlinks.
+        #[cfg(unix)]
+        return tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        #[cfg(not(unix))]
+        tempfile::tempdir().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_update_parent_is_rejected() {
+        let dir = update_fixture();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        assert!(regular(&alias.join("keydb.cfg")).is_err());
+        assert!(regular(&dir.path().join("keydb.cfg")).is_ok());
+    }
+
     #[test]
     fn first_install_update_backup_and_reject_invalid() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = update_fixture();
         let t = Target {
             file: dir.path().join("keydb.cfg"),
             root: None,
@@ -534,7 +552,7 @@ mod tests {
     }
     #[test]
     fn collection_update() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = update_fixture();
         let root = tmp.path();
         let db = "Databases/English/keydb.cfg";
         let arch = "Originals/keydb_eng.zip";
