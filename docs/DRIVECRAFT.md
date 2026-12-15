@@ -12,6 +12,10 @@
 
 Windows x64 uses the separately verified MakeMKV diagnostic for live LibreDrive evidence. This diagnostic has no role in transferring firmware. Linux builds include the SG_IO backend for native access. File checks and backup support require no external flasher. Linux 0.4.3 reads [live LibreDrive status](LINUX.md#live-libredrive-verification) from the verified native MakeMKV tool. The report is for information only. Linux has no qualified update path or verified mains-power check. Missing access, hardware evidence or a supported connection must stop the operation. Do not run the desktop as root.
 
+## Working drives
+
+The manual upgrade path has two independent qualification lists. QUALIFIED binds the operating system, bus, installed revision and target digest. UHD_PRESERVATION additionally requires the exact starting and target package digests, operating system and bus with verified UHD and LibreDrive results. Both lists are empty in 0.4.6. The automatic recommendation continues to preserve working drives. No model match, package hash, software simulation or consent can replace physical evidence. The new final warning applies only after all eligibility checks pass.
+
 ## Maintainer checks
 
 - `crates/drivecraft` contains the supplied library, platform modules, digest metadata and tests. Its standalone command parser and screenshot viewer are excluded. Keep the catalogue digest and Pioneer digest list synchronized through review. The firmware binaries stay outside Git.

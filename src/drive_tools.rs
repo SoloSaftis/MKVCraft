@@ -230,6 +230,7 @@ pub struct Tools {
     plan: Option<Box<fw::Plan>>,
     phrase: String,
     consent: bool,
+    flash_warning: bool,
     result: String,
     pending: Option<mpsc::Receiver<Response>>,
     writing: bool,
@@ -240,6 +241,7 @@ impl Tools {
     fn reset(&mut self) {
         self.plan = None;
         self.consent = false;
+        self.flash_warning = false;
         self.phrase.clear();
         self.result.clear();
     }
@@ -455,6 +457,7 @@ impl Tools {
                 ui.weak(
                     "Verification only. No hardware write is qualified for this configuration.",
                 );
+                locked_warning(ui);
                 return;
             }
             if offline {
@@ -465,10 +468,39 @@ impl Tools {
             ui.label(format!("Type {} to confirm this update.", plan.phrase()));
             ui.text_edit_singleline(&mut self.phrase);
             let enabled = self.pending.is_none() && self.consent && self.phrase == plan.phrase();
+            ui.colored_label(p.warn,"Flashing can permanently damage the drive or remove LibreDrive and UHD playback. A backup does not guarantee recovery.");
             if ui
-                .add_enabled(enabled, egui::Button::new("Back up and flash firmware"))
+                .add_enabled(enabled, egui::Button::new("Review firmware risks…"))
                 .clicked()
             {
+                self.flash_warning = true;
+                ui.ctx().request_repaint();
+                return;
+            }
+            if !self.flash_warning || !enabled {
+                return;
+            }
+            let mut commit = false;
+            let mut cancel = false;
+            egui::Modal::new(egui::Id::unique("final-flash-warning")).show(ui.ctx(),|ui|{
+                ui.set_width(380.);
+                ui.heading("Risk of permanent drive damage");
+                ui.strong(plan.transition());
+                ui.label("The drive may stop working or lose LibreDrive or UHD reading. A backup may not restore it. Never disconnect power or the drive during a write.");
+                ui.label("Cancel to leave the installed firmware unchanged.");
+                ui.horizontal_wrapped(|ui|{
+                    cancel=ui.button("Cancel").clicked() || ui.input(|i|i.key_pressed(egui::Key::Escape));
+                    commit=ui.button("Back up and flash firmware").clicked();
+                });
+            });
+            if cancel {
+                self.flash_warning = false;
+                self.consent = false;
+                self.phrase.clear();
+                return;
+            }
+            if commit && plan.valid(Some(d)) && plan.qualified() {
+                self.flash_warning = false;
                 let plan = self.plan.take().unwrap();
                 let phrase = std::mem::take(&mut self.phrase);
                 let consent = self.consent;
@@ -500,6 +532,19 @@ impl Tools {
                         "Keep firmware {}. No update is needed.",
                         d.info.firmware
                     ));
+                    let higher = fw::higher_revisions(d);
+                    if !higher.is_empty() {
+                        let versions = higher
+                            .iter()
+                            .map(|i| i.revision)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.label(format!(
+                            "Later catalogue revisions for this model: {versions}"
+                        ));
+                        ui.colored_label(p.warn,"Flash locked. Continued LibreDrive and UHD operation has not been verified for this exact upgrade.");
+                        locked_warning(ui);
+                    }
                 }
                 Advice::Keep(reason) => {
                     ui.label(look::heading("Keep installed firmware", 18.).color(p.strong));
@@ -534,15 +579,16 @@ impl Tools {
                     }
                     if self.plan.is_none() && self.pending.is_none() {
                         if included {
-                            if ui.button("Check again").clicked() {
+                            if ui.button("Preview matching package").clicked() {
                                 self.preview(d, fw::Selection::Embedded(image));
                             }
                         } else if fw::PERSONAL {
                             ui.weak("Matching package missing. Check the offline library.");
                         } else {
-                            let local = self.package_dir().join(image.name);
-                            if local.is_file() && ui.button("Preview local match").clicked() {
-                                self.preview(d, fw::Selection::File(local, image));
+                            if let Some(local) = fw::local_package(&self.package_dir(), image) {
+                                if ui.button("Preview local match").clicked() {
+                                    self.preview(d, fw::Selection::File(local, image));
+                                }
                             }
                             if ui.button("Select matching package…").clicked() {
                                 if let Some(path) = rfd::FileDialog::new()
@@ -597,6 +643,7 @@ impl Tools {
         let library = fw::library_folder();
         let pack = self.package_dir();
         look::card(ui, "Package storage", |ui| {
+            ui.label(format!("Library folder: {}", pack.display()));
             ui.label(format!(
                 "{} reviewed packages included",
                 fw::bundled().count()
@@ -619,7 +666,7 @@ impl Tools {
             });
             ui.collapsing("Online library", |ui| {
                 ui.small(
-                    "Downloading can transfer up to 1.5 GB. Only reviewed packages are saved.",
+                    "Up to 1.5 GB transferred. Reviewed packages are saved by manufacturer and model, for example Pioneer/BDR-S12JX/.",
                 );
                 if ui
                     .add_enabled(
@@ -716,6 +763,14 @@ enum Page {
     Tools,
 }
 
+fn locked_warning(ui: &mut egui::Ui) {
+    ui.collapsing("Why is flashing locked?",|ui|{
+        ui.label("Flashing can permanently damage the drive or remove LibreDrive or UHD reading. A backup may not restore it.");
+        ui.label("A newer catalogue entry does not establish safe recovery or continued UHD access. No update is qualified for this configuration.");
+    });
+    ui.add_enabled(false, egui::Button::new("Flash firmware"));
+}
+
 fn embedded(image: fw::Image) -> bool {
     fw::bundled().any(|b| b.hash == image.hash && b.name == image.name)
 }
@@ -736,6 +791,10 @@ fn advice(d: &Drive, info: Option<&fw::Libre>, offline: bool) -> Advice {
         return Advice::Waiting;
     };
     if info.values[0].eq_ignore_ascii_case("enabled") {
+        // Never automatically prepare an update to a working drive.
+        if let Some(image) = fw::manual_upgrade(d, info) {
+            return Advice::Preview(image);
+        }
         return Advice::Enabled;
     }
     if let Err(reason) = fw::change_needed(d, info) {

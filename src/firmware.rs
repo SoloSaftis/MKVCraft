@@ -102,6 +102,46 @@ pub fn catalog() -> impl Iterator<Item = Image> {
     APPROVED.iter().copied()
 }
 
+// Only use identity fields from the pinned catalogue, never a remote archive path.
+pub(crate) fn package_path(root: &Path, image: Image, create_dirs: bool) -> Result<PathBuf> {
+    let maker = match image.maker {
+        "PIONEER" => "Pioneer",
+        name => name,
+    };
+    if ![maker, image.model, image.name]
+        .into_iter()
+        .all(crate::rip::safe_backup_name)
+    {
+        return Err("Invalid package identity.".into());
+    }
+    let mut path = root.to_owned();
+    for part in ["", maker, image.model] {
+        if !part.is_empty() {
+            path.push(part);
+            if create_dirs {
+                match fs::create_dir(&path) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    Err(_) => return Err("Cannot create manufacturer or model folder.".into()),
+                }
+            }
+        }
+        let md =
+            fs::symlink_metadata(&path).map_err(|_| "Package folder missing or inaccessible.")?;
+        if !md.is_dir() || crate::vfs::is_link(&md) {
+            return Err("Choose a library without linked folders.".into());
+        }
+    }
+    Ok(path.join(image.name))
+}
+pub fn local_package(root: &Path, image: Image) -> Option<PathBuf> {
+    let nested = package_path(root, image, false).ok();
+    let legacy = root.join(image.name);
+    nested.into_iter().chain([legacy]).find(|path| {
+        fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !crate::vfs::is_link(&m))
+    })
+}
+
 pub fn change_needed(d: &Drive, report: &Libre) -> Result<()> {
     if report.values[0].eq_ignore_ascii_case("enabled") {
         return Err("LibreDrive is already enabled. Keep the installed firmware.".into());
@@ -176,12 +216,15 @@ pub fn unpack(dir: &Path, stop: &AtomicBool) -> Result<String> {
         if digest(item.data) != item.hash {
             return Err("Embedded image checksum mismatch.".into());
         }
-        let file = dir.join(item.name);
+        let image = catalog()
+            .find(|i| i.name == item.name && i.hash == item.hash)
+            .ok_or("Missing reviewed package identity.")?;
+        let file = package_path(dir, image, true)?;
         if !file
             .try_exists()
             .map_err(|_| "Cannot inspect existing firmware.")?
         {
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)
+            let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap())
                 .map_err(|_| "Cannot create a temporary image.")?;
             tmp.write_all(item.data)
                 .and_then(|_| tmp.as_file().sync_all())
@@ -282,7 +325,7 @@ pub fn sync(dest: &Path, stop: &AtomicBool, progress: impl Fn(usize, usize)) -> 
         if stop.load(Ordering::Relaxed) {
             return Ok(format!("Stopped after verifying {count} packages."));
         }
-        let path = dest.join(i.name);
+        let path = package_path(dest, *i, true)?;
         if !path.exists() {
             let bytes = crate::updates::fetch(&format!("{PUBLIC}/{key}"), i.size)?;
             if digest(&bytes) != i.hash || bytes.len() as u64 != i.size {
@@ -419,7 +462,13 @@ pub fn libre(d: &Drive) -> Result<Libre> {
 }
 
 pub fn compatible(d: &Drive, i: Image, report: &Libre) -> Result<()> {
-    change_needed(d, report)?;
+    if !preservation_approved(d, i, report) {
+        change_needed(d, report)?;
+    }
+    check_identity(d, i, report)
+}
+
+fn check_identity(d: &Drive, i: Image, report: &Libre) -> Result<()> {
     if !catalog().any(|x| x == i) {
         return Err("No verified LibreDrive UHD target.".into());
     }
@@ -784,6 +833,54 @@ fn qualified(d: &Drive, image: Image) -> bool {
     ))
 }
 
+// Preservation is a separate, stricter qualification. A listed target or
+// a successful simulator run does not establish UHD operation after flashing.
+// Each record needs physical LibreDrive and UHD reads before and after the
+// exact transition, plus the existing platform/bus recovery qualification.
+const UHD_PRESERVATION: &[(&str, &str, &str, &str)] = &[];
+fn preservation_approved(d: &Drive, i: Image, r: &Libre) -> bool {
+    qualified(d, i)
+        && r.values[0].eq_ignore_ascii_case("enabled")
+        && r.values[5] == "Yes"
+        && r.values[6] == "Yes"
+        && catalog().any(|current| {
+            matches_drive(current, d)
+                && current.revision == d.info.firmware
+                && current.platform == i.platform
+                && current.destination == i.destination
+                && UHD_PRESERVATION.contains(&(
+                    std::env::consts::OS,
+                    &d.info.bus,
+                    current.hash,
+                    i.hash,
+                ))
+        })
+}
+pub fn higher_revisions(d: &Drive) -> Vec<Image> {
+    let mut items: Vec<_> = catalog()
+        .filter(|i| {
+            matches_drive(*i, d)
+                && !d.info.firmware.is_empty()
+                && i.revision > d.info.firmware.as_str()
+        })
+        .collect();
+    items.sort_by_key(|i| i.revision);
+    items
+}
+pub fn manual_upgrade(d: &Drive, r: &Libre) -> Option<Image> {
+    let mut approved = higher_revisions(d)
+        .into_iter()
+        .filter(|i| preservation_approved(d, *i, r) && check_identity(d, *i, r).is_ok());
+    let first = approved.next()?;
+    if approved
+        .next()
+        .is_some_and(|i| i.revision == first.revision)
+    {
+        return None;
+    }
+    Some(first)
+}
+
 pub struct Plan {
     drive: Drive,
     start: Instant,
@@ -842,6 +939,12 @@ impl Plan {
     }
     pub fn qualified(&self) -> bool {
         qualified(&self.drive, self.image)
+    }
+    pub fn transition(&self) -> String {
+        format!(
+            "{}   {} → {}",
+            self.image.model, self.drive.info.firmware, self.image.revision
+        )
     }
     pub fn phrase(&self) -> String {
         format!("FLASH {} {}", self.image.model, self.image.revision)
@@ -1207,6 +1310,53 @@ mod tests {
             assert!((1..=MAX).contains(&i.size));
         }
         assert_eq!(names.len(), 831);
+    }
+    #[test]
+    fn working_drive_needs_proven_uhd_preservation() {
+        let (mut d, i, mut r) = example();
+        d.info.firmware = "1.01".into();
+        r.values[0] = "Enabled".into();
+        r.values[3] = "1.01/ID72".into();
+        r.values[5] = "Yes".into();
+        r.values[6] = "Yes".into();
+        assert!(check_identity(&d, i, &r).is_ok());
+        assert_eq!(
+            higher_revisions(&d)
+                .iter()
+                .map(|x| x.revision)
+                .collect::<Vec<_>>(),
+            ["1.03", "1.05"]
+        );
+        assert!(compatible(&d, i, &r).is_err());
+        assert!(manual_upgrade(&d, &r).is_none());
+        assert!(automatic_target(&d, &r).is_err());
+    }
+    #[test]
+    fn grouped_library_and_legacy_lookup() {
+        let (_, i, _) = example();
+        let root = tempfile::tempdir().unwrap();
+        let flat = root.path().join(i.name);
+        fs::write(&flat, b"legacy").unwrap();
+        assert_eq!(local_package(root.path(), i), Some(flat.clone()));
+        let nested = package_path(root.path(), i, true).unwrap();
+        assert_eq!(
+            nested,
+            root.path().join("Pioneer").join(i.model).join(i.name)
+        );
+        fs::write(&nested, b"new").unwrap();
+        assert_eq!(local_package(root.path(), i), Some(nested));
+        assert_eq!(fs::read(flat).unwrap(), b"legacy");
+        assert!(package_path(root.path(), Image { model: "..", ..i }, true).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_manufacturer_cannot_redirect_downloads() {
+        let (_, i, _) = example();
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("Pioneer")).unwrap();
+        assert!(package_path(root.path(), i, true).is_err());
+        assert!(!outside.path().join(i.model).exists());
     }
     #[test]
     fn rejects_unrecognized_image() {

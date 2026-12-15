@@ -112,7 +112,7 @@ fn verify(
         {
             return Err(format!("Unexpected package format for {}.", item.name));
         }
-        let file = dir.join(item.name);
+        let file = crate::firmware::package_path(dir, item, true)?;
         if file
             .try_exists()
             .map_err(|_| "Cannot inspect the destination file.")?
@@ -135,7 +135,7 @@ fn verify(
             if bytes.len() as u64 != item.size || hex::encode(Sha256::digest(&bytes)) != item.hash {
                 return Err(format!("Invalid checksum for {}.", item.name));
             }
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)
+            let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap())
                 .map_err(|_| "Cannot create temporary package.")?;
             tmp.write_all(&bytes)
                 .and_then(|_| tmp.as_file().sync_all())
@@ -174,11 +174,15 @@ mod tests {
     #[test]
     fn only_pinned_regular_files_are_committed() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("sample.tar");
         let mut item = catalog().next().unwrap();
         item.hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
         item.size = 4;
         item.name = "sample.tar";
+        let file = dir
+            .path()
+            .join("Pioneer")
+            .join(item.model)
+            .join("sample.tar");
         let run = |data: &[u8], cancel| {
             verify(
                 &sample(data)[..],
