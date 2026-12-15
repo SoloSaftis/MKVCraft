@@ -15,6 +15,7 @@ const ID_CHAPTERS: u32 = 0x1043A770;
 const ID_CLUSTER: u32 = 0x1F43B675;
 const ID_CUES: u32 = 0x1C53BB6B;
 const ID_VOID: u32 = 0xEC;
+const ID_BLOCKGROUP: u32 = 0xa0;
 const ID_SIMPLEBLOCK: u32 = 0xA3;
 const ID_CLUSTER_TIME: u32 = 0xE7;
 
@@ -114,7 +115,8 @@ pub struct MkvSummary {
 struct Block {
     track: u64,
     time_ms: i64,
-    key: bool,
+    flags: u8,
+    group: Option<Vec<u8>>,
     data_at: usize,
     data_len: usize,
     cue: bool,
@@ -345,7 +347,12 @@ impl<W: Write + Seek> MkvWriter<W> {
         self.blocks.push(Block {
             track,
             time_ms,
-            key,
+            flags: if key { 128 } else { 0 },
+            group: if kind == Kind::Subtitle && key && duration_ns >= 1_000_000 {
+                Some(el_uint(0x9b, (duration_ns as u64 + 500_000) / 1_000_000))
+            } else {
+                None
+            },
             data_at: self.payload.len(),
             data_len: data.len(),
             cue,
@@ -371,12 +378,27 @@ impl<W: Write + Seek> MkvWriter<W> {
             if b.track >= 127 {
                 track = (b.track as u16 | 0x4000).to_be_bytes().to_vec();
             }
-            body.extend(id_bytes(ID_SIMPLEBLOCK));
-            body.extend(size_bytes((track.len() + 3 + b.data_len) as u64));
+            let size = track.len() + 3 + b.data_len;
+            let encoded = size_bytes(size as u64);
+            if let Some(extra) = &b.group {
+                body.extend(id_bytes(ID_BLOCKGROUP));
+                body.extend(size_bytes((1 + encoded.len() + size + extra.len()) as u64));
+                body.push(0xa1);
+            } else {
+                body.push(ID_SIMPLEBLOCK as u8);
+            }
+            body.extend(encoded);
             body.extend(track);
             body.extend_from_slice(&rel.to_be_bytes());
-            body.push(if b.key { 0x80 } else { 0 });
+            body.push(if b.group.is_some() {
+                b.flags & 0x0e
+            } else {
+                b.flags
+            });
             body.extend_from_slice(&self.payload[b.data_at..b.data_at + b.data_len]);
+            if let Some(extra) = &b.group {
+                body.extend_from_slice(extra);
+            }
             if b.cue {
                 self.cues.push((b.time_ms, b.track, cluster_pos));
             }
@@ -579,7 +601,31 @@ pub fn verify<R: Read + Seek>(inner: R) -> io::Result<MkvSummary> {
                         .checked_add(bsize)
                         .filter(|&e| e <= end)
                         .ok_or_else(|| bad("a block runs past the end of its cluster"))?;
-                    if bid == ID_SIMPLEBLOCK {
+                    if bid == ID_BLOCKGROUP {
+                        let mut q = bbody;
+                        let mut found = false;
+                        while q < bend {
+                            r.go(q)?;
+                            let (child, a) = read_id(&mut r)?;
+                            let (len, b) = read_size(&mut r)?;
+                            q = (q + a + b)
+                                .checked_add(len)
+                                .filter(|&e| e <= bend)
+                                .ok_or_else(|| bad("invalid BlockGroup child"))?;
+                            if child == 0xa1 {
+                                let (_, width) = read_size(&mut r)?;
+                                if found || len <= width + 3 {
+                                    return Err(bad("invalid grouped block"));
+                                }
+                                s.blocks += 1;
+                                s.block_payload_bytes += len - width - 3;
+                                found = true;
+                            }
+                        }
+                        if !found {
+                            return Err(bad("BlockGroup missing Block"));
+                        }
+                    } else if bid == ID_SIMPLEBLOCK {
                         let (_, track_len) = read_size(&mut r)?;
                         if bsize < track_len + 3 {
                             return Err(bad("a block is too short"));
@@ -618,6 +664,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn timed_pgs_roundtrip() {
+        let track = MkvTrack {
+            number: 1,
+            kind: Kind::Subtitle,
+            init: TrackInit {
+                codec_id: "S_HDMV/PGS",
+                private: vec![],
+                video: None,
+                audio: None,
+            },
+            lang: "eng".into(),
+            name: String::new(),
+            default: false,
+            forced: false,
+            default_duration_ns: None,
+        };
+        let mut w = MkvWriter::new(
+            Cursor::new(Vec::new()),
+            "PGS",
+            "test",
+            [8; 16],
+            &[track],
+            &[],
+            None,
+        )
+        .unwrap();
+        w.write_frame(1, Kind::Subtitle, 0, 1_250_000_000, true, &[22, 0, 0])
+            .unwrap();
+        let (cur, summary) = w.finish().unwrap();
+        let duration = el_uint(0x9b, 1250);
+        assert!(cur.get_ref().windows(duration.len()).any(|v| v == duration));
+        assert_eq!(verify(Cursor::new(cur.into_inner())).unwrap(), summary);
+    }
     #[test]
     fn written_file_reads_back() {
         let track = MkvTrack {

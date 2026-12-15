@@ -937,6 +937,23 @@ impl IntroPane {
         });
         changed
     }
+    fn chapter_buttons(ui: &mut egui::Ui, ep: &intro::Episode) -> Option<(usize, usize)> {
+        let mut chosen = None;
+        let stamp = |ms: u64| format!("{}.{:03}", optimizer::timecode(ms / 1000), ms % 1000);
+        for &(l, r) in &ep.chapter_cuts {
+            let start = ep.keys[l];
+            let end = ep.keys[r];
+            ui.horizontal_wrapped(|ui|{
+                if ui.button(format!("Select chapter {} – {}",stamp(start),stamp(end))).on_hover_text("Set this removal range and keep the preceding footage. Preview before saving.").clicked(){
+                    chosen=Some((l,r));
+                }
+                if l>0&&start<=15000&&ep.keys[0]==0&&ui.button(format!("Include first {:.3} s too",start as f64/1000.)).on_hover_text(format!("Select the entire opening from zero to {}",stamp(end))).clicked(){
+                    chosen=Some((0,r));
+                }
+            });
+        }
+        chosen
+    }
     fn point(
         ui: &mut egui::Ui,
         title: &str,
@@ -972,7 +989,7 @@ impl Window {
     fn intro_panel(&mut self, ui: &mut egui::Ui) {
         let p = look::pal(ui);
         ui.label(look::heading("Remove a repeated intro", 23.).color(p.strong));
-        ui.label("Compare two finished episodes. Only the first episode gets an edited copy. Both originals stay untouched.");
+        ui.label("Open a finished episode. Add another episode for comparison if available. Originals stay untouched.");
         ui.add_space(10.);
         let busy = self.task.is_some();
         ui.add_enabled_ui(!busy, |ui| {
@@ -993,12 +1010,12 @@ impl Window {
                     self.note.clear()
                 }
                 ui.label("Compares video patterns, chapter boundaries and Dolby Digital audio in the first 10 minutes. Preview the suggested cut.");
-                ui.weak("Choose only the first episode to set times manually. Use completed MKVCraft backups with a single video track.");
+                ui.weak("With one episode, chapter names and video transitions can suggest a range. A second episode helps distinguish recaps from credits.");
                 let reference = (!self.intro.other.as_os_str().is_empty()).then(|| self.intro.other.clone());
                 if ui
                     .add_enabled(
                         !self.intro.episode.as_os_str().is_empty(),
-                        egui::Button::new(if reference.is_some() { "Find shared intro" } else { "Load cut points for manual editing" }).min_size(egui::vec2(180., 32.)),
+                        egui::Button::new(if reference.is_some() { "Find shared intro" } else { "Find possible intro" }).min_size(egui::vec2(180., 32.)),
                     )
                     .clicked()
                 {
@@ -1016,10 +1033,13 @@ impl Window {
                 };
                 ui.label(&ep.note);
                 let old = (self.intro.left, self.intro.right);
+                if let Some(pair) = IntroPane::chapter_buttons(ui, &ep) {
+                    (self.intro.left, self.intro.right) = pair;
+                }
                 IntroPane::point(ui, "Stop here", &mut self.intro.left, 0..=self.intro.right - 1, &ep.keys);
                 IntroPane::point(ui, "Resume here", &mut self.intro.right, self.intro.left + 1..=ep.keys.len() - 1, &ep.keys);
                 if let Some(pair) = ep.suggestion {
-                    if ui.small_button("Restore detected range").clicked() {
+                    if ui.small_button("Restore suggested range").clicked() {
                         (self.intro.left, self.intro.right) = pair
                     }
                 }
@@ -1034,7 +1054,7 @@ impl Window {
                 if ep.has_truehd() {
                     ui.weak("TrueHD resumes at its next sync point. You may hear a brief gap.");
                 }
-                if ui.add(egui::Button::new("Create join preview").min_size(egui::vec2(185., 32.))).clicked() {
+                if ui.add(egui::Button::new("Create temporary preview").min_size(egui::vec2(185., 32.))).clicked() {
                     self.intro.reset();
                     self.start("Preparing preview", move |job| {
                         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1063,8 +1083,14 @@ impl Window {
                             }
                         }
                     }
-                    ui.checkbox(&mut self.intro.reviewed, "I reviewed the cut points and want to save this selection.");
+                    if ui.button("Discard preview").clicked() {
+                        self.intro.preview = None;
+                        self.note.clear();
+                    }
+                } else {
+                    ui.weak("Preview is optional. Saving directly creates only the file you choose.");
                 }
+                ui.checkbox(&mut self.intro.reviewed, "I reviewed the cut points and want to save this selection.");
             });
             ui.add_space(10.);
             Self::section(ui, "3. Save the intro or the edited episode", |ui| {
@@ -1204,7 +1230,7 @@ impl Window {
                 if let Some(plan) = &state.plan {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Audio & subtitles…").clicked() {
-                            self.picker.start(plan.rows.clone(), "Keep checked tracks across the season and in join previews. Check for gaps before saving.");
+                            self.picker.start_season(plan.rows.clone());
                         }
                         ui.label(format!("Keeping {}", crate::track_menu::summary(&plan.rows)));
                     });
@@ -1246,7 +1272,7 @@ impl Window {
                         });
                         if let Some(plan) = &plan {
                             if !plan.gaps[i].is_empty() {
-                                ui.colored_label(p.warn, format!("Track gap only · {} is absent here. Deselect it in Audio & subtitles to omit it from the season.", plan.gaps[i]));
+                                ui.colored_label(p.warn, format!("Missing here · {}. Use Audio & subtitles → Deselect tracks with gaps.", plan.gaps[i]));
                             }
                             if i == 0 {
                                 ui.colored_label(p.ok, "Keep the complete episode and opening");
@@ -1262,12 +1288,12 @@ impl Window {
                                 match old {
                                     Selection::Remove(l, r) => {
                                         ui.label(format!(
-                                            "Remove {} – {}   ·   {:.1} s",
-                                            optimizer::timecode(ep.keys[l] / 1000),
-                                            optimizer::timecode(ep.keys[r] / 1000),
+                                            "Remove {}.{:03} – {}.{:03}   ·   {:.1} s",
+                                            optimizer::timecode(ep.keys[l] / 1000), ep.keys[l] % 1000,
+                                            optimizer::timecode(ep.keys[r] / 1000), ep.keys[r] % 1000,
                                             (ep.keys[r] - ep.keys[l]) as f64 / 1000.
                                         ));
-                                        if ui.button("Create join preview").clicked() {
+                                        if ui.button("Create temporary preview").clicked() {
                                             preview = Some((i, l, r))
                                         }
                                         if let Some((index, dir)) = &state.preview {
@@ -1288,6 +1314,10 @@ impl Window {
                                                     }
                                                     Err(_) => self.note = format!("Open {}", file.display()),
                                                 }
+                                            }
+                                            if i == *index && ui.button("Discard preview").clicked() {
+                                                state.preview = None;
+                                                self.note.clear();
                                             }
                                         }
                                     }
@@ -1310,6 +1340,9 @@ impl Window {
                                     }
                                 }
                             });
+                            if let Some((l, r)) = IntroPane::chapter_buttons(ui, ep) {
+                                choice = Selection::Remove(l, r);
+                            }
                             if let Selection::Remove(mut l, mut r) = choice {
                                 ui.collapsing("Adjust cut by keyframe", |ui| {
                                     IntroPane::point(ui, "Stop here", &mut l, 0..=r - 1, &ep.keys);
@@ -1366,7 +1399,7 @@ impl Window {
                 }
                 ui.label("Video and selected tracks are copied without encoding. Uses the first cover and replaces existing chapters and container tags. TrueHD can have a brief gap at a cut.");
                 if plan.missing() {
-                    ui.colored_label(p.warn, "Missing audio or subtitle tracks will have gaps. Check the episode list above.");
+                    ui.colored_label(p.warn, "Some selected tracks have gaps. Use Audio & subtitles → Deselect tracks with gaps to remove them.");
                 }
                 ui.checkbox(&mut state.reviewed, "I checked the order, chapter names and cuts. Keep only the first opening.");
                 save = ui

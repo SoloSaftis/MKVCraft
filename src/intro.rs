@@ -24,7 +24,10 @@ fn uint(b: &[u8]) -> io::Result<u64> {
     }
     Ok(b.iter().fold(0, |v, b| v << 8 | *b as u64))
 }
-fn fields(mut b: &[u8], mut visit: impl FnMut(u32, &[u8]) -> io::Result<()>) -> io::Result<()> {
+fn fields<'a>(
+    mut b: &'a [u8],
+    mut visit: impl FnMut(u32, &'a [u8]) -> io::Result<()>,
+) -> io::Result<()> {
     while !b.is_empty() {
         let id = read_id(&mut b)?.0;
         let n = usize::try_from(read_size(&mut b)?.0).map_err(|_| bad("Invalid size"))?;
@@ -67,7 +70,114 @@ impl Stamp {
         Ok(())
     }
 }
+// A BlockGroup stores the frame and its timing/dependency data separately.
+// Preserve the child payloads. Rebuild the Block header after track/time remapping.
+fn unpack_group(raw: &[u8]) -> io::Result<(&[u8], Vec<u8>, bool)> {
+    let mut block = None;
+    let mut extra = vec![];
+    let mut key = true;
+    let mut duration = false;
+    fields(raw, |id, v| {
+        match id {
+            0xa1 => {
+                if block.replace(v).is_some() {
+                    return Err(bad("Duplicate Block in BlockGroup."));
+                }
+                return Ok(());
+            }
+            0xbf | ID_VOID => return Ok(()), // CRC no longer applies after rewriting
+            0x9b => {
+                if duration {
+                    return Err(bad("Duplicate BlockDuration."));
+                }
+                uint(v)?;
+                duration = true
+            }
+            0xfb => {
+                uint(v)?;
+                key = false
+            }
+            0x75a1 | 0x75a2 | 0xfa => (),
+            _ => {
+                return Err(bad(&format!(
+                    "Unsupported BlockGroup field {id:x}. No output saved."
+                )))
+            }
+        }
+        extra.extend(el(id, v));
+        Ok(())
+    })?;
+    Ok((
+        block.ok_or_else(|| bad("Missing Block in BlockGroup."))?,
+        extra,
+        key,
+    ))
+}
+// Matroska audio lacing. Parse every size before emitting anything, including
+// the final size inferred from the bytes left in this block.
+fn lace<'a>(
+    flags: u8,
+    mut bytes: &'a [u8],
+    mut emit: impl FnMut(usize, &'a [u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let invalid = || bad("Invalid audio lace sizes.");
+    let count = bytes.first().copied().ok_or_else(invalid)? as usize + 1;
+    if count < 2 {
+        return Err(invalid());
+    }
+    bytes = &bytes[1..];
+    let mut lengths = [0usize; 256];
+    let mut used = 0usize;
+    for i in 0..count - 1 {
+        let n = match flags & 6 {
+            2 => {
+                let mut len = 0;
+                loop {
+                    let (&x, rest) = bytes.split_first().ok_or_else(invalid)?;
+                    bytes = rest;
+                    len += x as usize;
+                    if x != 255 {
+                        break;
+                    }
+                }
+                len
+            }
+            4 => {
+                if !bytes.len().is_multiple_of(count) {
+                    return Err(invalid());
+                }
+                bytes.len() / count
+            }
+            6 => {
+                let (v, width) = read_size(&mut bytes)?;
+                let len = if i == 0 {
+                    v as i64
+                } else {
+                    lengths[i - 1] as i64 + v as i64 - ((1i64 << (7 * width - 1)) - 1)
+                };
+                usize::try_from(len).map_err(|_| invalid())?
+            }
+            _ => return Err(invalid()),
+        };
+        used = used
+            .checked_add(n)
+            .filter(|&n| n < bytes.len())
+            .ok_or_else(invalid)?;
+        if n == 0 {
+            return Err(invalid());
+        }
+        lengths[i] = n;
+    }
+    lengths[count - 1] = bytes.len() - used;
+    for (i, &len) in lengths[..count].iter().enumerate() {
+        let (frame, rest) = bytes.split_at(len);
+        emit(i, frame)?;
+        bytes = rest;
+    }
+    Ok(())
+}
 pub struct Episode {
+    durations: std::collections::BTreeMap<u64, u64>,
     source: Stamp,
     head: Vec<u8>,
     tracks: Vec<u8>,
@@ -82,6 +192,7 @@ pub struct Episode {
     data: u64,
     pub keys: Vec<u64>,
     pub suggestion: Option<(usize, usize)>,
+    pub chapter_cuts: Vec<(usize, usize)>,
     pub note: String,
 }
 fn element(f: &mut File, end: u64) -> io::Result<(u32, u64, u64)> {
@@ -116,6 +227,7 @@ impl Episode {
             return Err(bad("Choose a finished, single-segment MKV."));
         }
         let mut ep = Self {
+            durations: Default::default(),
             source,
             head,
             tracks: vec![],
@@ -130,6 +242,7 @@ impl Episode {
             kinds: Default::default(),
             keys: vec![],
             suggestion: None,
+            chapter_cuts: vec![],
             note: String::new(),
         };
         let mut pos = data;
@@ -169,11 +282,13 @@ impl Episode {
             if id != 0xae {
                 return Ok(());
             }
+            let mut duration = None;
             let mut hd = false;
             let (mut num, mut ty, mut ac) = (0, 0, false);
             fields(t, |k, v| {
                 match k {
                     0xd7 => num = uint(v)?,
+                    0x23e383 => duration = Some(uint(v)?),
                     0x83 => ty = uint(v)?,
                     0x86 => {
                         ac = v == b"A_AC3" || v == b"A_EAC3";
@@ -186,6 +301,9 @@ impl Episode {
                 }
                 Ok(())
             })?;
+            if let Some(d) = duration {
+                ep.durations.insert(num, d);
+            }
             let kind = match ty {
                 1 if ep.video == 0 => {
                     ep.video = num;
@@ -219,7 +337,7 @@ impl Episode {
         job: &Job,
         until: u64,
         stage: &str,
-        mut visit: impl FnMut(u64, u64, u8, &[u8]) -> io::Result<()>,
+        mut visit: impl FnMut(u64, u64, u8, &[u8], Option<Vec<u8>>) -> io::Result<()>,
     ) -> io::Result<()> {
         self.source.verify()?;
         let mut file = File::open(&self.source.file)?;
@@ -244,17 +362,52 @@ impl Episode {
                         base = Some(t);
                         job.status(stage, t as f32 / until as f32)
                     }
-                    ID_SIMPLEBLOCK => {
+                    ID_SIMPLEBLOCK | ID_BLOCKGROUP => {
+                        let mut group = None;
+                        let mut key = false;
+                        if id == ID_BLOCKGROUP {
+                            let (block, extra, is_key) = unpack_group(v)?;
+                            v = block;
+                            group = Some(extra);
+                            key = is_key;
+                        }
                         let num = read_size(&mut v)?.0;
                         if v.len() < 4 || !self.kinds.contains_key(&num) {
                             return Err(bad("Invalid MKV block."));
                         }
                         let rel = i16::from_be_bytes([v[0], v[1]]);
-                        let time = base.ok_or_else(|| bad("Missing cluster time."))?.checked_add_signed(rel as i64).ok_or_else(|| bad("Negative time."))?;
-                        visit(num, time, v[2], &v[3..])?;
+                        let time = base
+                            .ok_or_else(|| bad("Missing cluster time."))?
+                            .checked_add_signed(rel as i64)
+                            .ok_or_else(|| bad("Negative time."))?;
+                        let flags = v[2];
+                        if flags & 0x70 != 0 || group.is_some() && flags & 0x81 != 0 {
+                            return Err(bad("Invalid Matroska block flags."));
+                        }
+                        let flags = flags | if key { 128 } else { 0 };
+                        if flags & 6 == 0 {
+                            visit(num, time, flags, &v[3..], group)?;
+                        } else {
+                            if group.is_some() || self.kinds[&num] != Kind::Audio {
+                                return Err(bad("Unsupported grouped or non-audio lace."));
+                            }
+                            let step = *self
+                                .durations
+                                .get(&num)
+                                .filter(|&&n| n > 0 && n <= 1_000_000_000)
+                                .ok_or_else(|| bad("Laced audio needs a valid DefaultDuration."))?;
+                            lace(flags, &v[3..], |i, data| {
+                                let delta = (i as u64 * step + 500000) / 1000000;
+                                visit(num, time + delta, flags & !6, data, None)
+                            })?;
+                        }
                     }
                     0xbf | 0xa7 | 0xab | ID_VOID => (),
-                    _ => return Err(bad(&format!("This file uses advanced blocks ({id:x}). Choose an original MKVCraft backup."))),
+                    _ => {
+                        return Err(bad(&format!(
+                            "Unsupported cluster field {id:x}. No output saved."
+                        )))
+                    }
                 }
                 Ok(())
             })?;
@@ -263,6 +416,18 @@ impl Episode {
             }
         }
         self.source.verify()
+    }
+    pub(super) fn set_keys(&mut self, keys: Vec<u64>) {
+        self.keys = keys;
+        self.chapter_cuts = chapters(self)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(start, end)| {
+                let l = snap(&self.keys, start)?;
+                let r = snap(&self.keys, end)?;
+                (l < r).then_some((l, r))
+            })
+            .collect();
     }
     pub fn has_truehd(&self) -> bool {
         !self.truehd.is_empty()
@@ -436,18 +601,33 @@ fn shared_video(a: &[(u64, u32)], b: &[(u64, u32)]) -> bool {
         return false;
     }
     let (x, y) = (complexity(a), complexity(b));
+    // An edit near a block boundary can spoil two adjacent comparisons.
+    // Retry shifted grids independently. Never add votes across overlapping grids.
+    [0, BLOCK / 3, 2 * BLOCK / 3]
+        .into_iter()
+        .any(|phase| aligned_video(&x, &y, a.len(), b.len(), phase))
+}
+fn aligned_video(x: &[f64], y: &[f64], short: usize, long: usize, phase: usize) -> bool {
+    let blocks = (short - phase) / BLOCK;
+    if blocks < 4 {
+        return false;
+    }
     let mut strong = 0;
+    // Additional searches increase the chance of coincidental matches.
+    // Require at least two distinct windows to agree on the frame offset.
+    let mut offsets = Vec::<isize>::new();
+    let mut consistent = phase == 0;
     let mut early = false;
     let mut late = false;
     let mut next = 0;
     for k in 0..blocks {
-        let start = k * BLOCK;
+        let start = phase + k * BLOCK;
         let Some(query) = pattern(&x[start..]) else {
             continue;
         };
-        let center = start * b.len() / a.len();
+        let center = start * long / short;
         let from = center.saturating_sub(BLOCK).max(next);
-        let until = (center + BLOCK).min(b.len() - BLOCK);
+        let until = (center + BLOCK).min(long - BLOCK);
         let mut best = (0., 0);
         let mut scores = Vec::new();
         for j in from..=until {
@@ -465,13 +645,16 @@ fn shared_video(a: &[(u64, u32)], b: &[(u64, u32)]) -> bool {
                 .iter()
                 .any(|&(s, j)| j.abs_diff(best.1) > 18 && s > best.0 - 0.045)
         {
+            let offset = best.1 as isize - start as isize;
+            consistent |= offsets.iter().any(|o| o.abs_diff(offset) <= 4);
+            offsets.push(offset);
             strong += 1;
             early |= k * 4 < blocks;
             late |= (k + 1) * 4 > blocks * 3;
             next = best.1 + BLOCK / 2;
         }
     }
-    early && late && strong >= 4 && strong * 4 >= blocks
+    consistent && early && late && strong >= 4 && strong * 4 >= blocks
 }
 
 fn scan(ep: &Episode, job: &Job, stage: &str) -> io::Result<(Vec<u64>, Fingerprint)> {
@@ -479,23 +662,28 @@ fn scan(ep: &Episode, job: &Job, stage: &str) -> io::Result<(Vec<u64>, Fingerpri
     let mut video = Vec::new();
     let mut keys = vec![];
     let mut supported = true;
-    ep.walk(job, LIMIT.min(ep.duration), stage, |n, t, flags, data| {
-        if n == ep.video && t < LIMIT && video.len() < 80000 {
-            video.push((t, data.len() as u32));
-        }
-        if n == ep.video && flags & 128 != 0 && t < ep.duration && t < LIMIT + 15000 {
-            keys.push(t)
-        }
-        if Some(n) == ep.audio
-            && t < LIMIT
-            && supported
-            && (flags & 6 != 0 || audio.push(t, data).is_err())
-        {
-            supported = false;
-            audio = Audio::default()
-        }
-        Ok(())
-    })?;
+    ep.walk(
+        job,
+        LIMIT.min(ep.duration),
+        stage,
+        |n, t, flags, data, _group| {
+            if n == ep.video && t < LIMIT && video.len() < 80000 {
+                video.push((t, data.len() as u32));
+            }
+            if n == ep.video && flags & 128 != 0 && t < ep.duration && t < LIMIT + 15000 {
+                keys.push(t)
+            }
+            if Some(n) == ep.audio
+                && t < LIMIT
+                && supported
+                && (flags & 6 != 0 || audio.push(t, data).is_err())
+            {
+                supported = false;
+                audio = Audio::default()
+            }
+            Ok(())
+        },
+    )?;
     if keys.windows(2).any(|w| w[1] <= w[0]) || keys.len() < 2 {
         return Err(bad("No usable sequence of video keyframes."));
     }
@@ -508,38 +696,195 @@ fn scan(ep: &Episode, job: &Job, stage: &str) -> io::Result<(Vec<u64>, Fingerpri
         },
     ))
 }
-// Only extend a fingerprint match when both episodes have a closely aligned chapter.
-// A repeated duration alone (for example two studio logos) is insufficient.
-fn chapters(ep: &Episode) -> io::Result<Vec<(u64, u64)>> {
+#[derive(Clone, Copy, Default)]
+struct Chapter {
+    start: u64,
+    end: u64,
+    named: bool,
+    other: bool,
+}
+fn chapter_spans(data: &[u8]) -> io::Result<Vec<Chapter>> {
     let mut spans = vec![];
-    fields(&ep.chapters, |id, edition| {
-        if id == 0x45b9 {
-            let mut previous = None;
-            fields(edition, |k, atom| {
-                if k == 0xb6 {
-                    fields(atom, |key, bytes| {
-                        if key == 0x91 {
-                            let t = uint(bytes)? / TIMESTAMP_SCALE_NS;
-                            if let Some(last) = previous {
-                                if t > last && t <= LIMIT && (19000..=185000).contains(&(t - last))
-                                {
-                                    if spans.len() >= 32 {
-                                        return Err(bad("Too many overlapping chapters."));
-                                    }
-                                    spans.push((last, t));
-                                }
-                            }
-                            previous = Some(t);
+    fields(data, |id, edition| {
+        if id != 0x45b9 {
+            return Ok(());
+        }
+        let mut previous: Option<Chapter> = None;
+        fields(edition, |k, atom| {
+            if k != 0xb6 {
+                return Ok(());
+            }
+            let mut current = Chapter::default();
+            let mut valid = false;
+            fields(atom, |key, v| {
+                match key {
+                    0x91 => {
+                        current.start = uint(v)? / TIMESTAMP_SCALE_NS;
+                        valid = true;
+                    }
+                    0x92 => current.end = uint(v)? / TIMESTAMP_SCALE_NS,
+                    0x80 => fields(v, |tag, value| {
+                        if tag == 0x85 && value.len() <= 128 {
+                            let name = String::from_utf8_lossy(value)
+                                .trim_matches(char::from(0))
+                                .trim()
+                                .to_lowercase();
+                            current.named |= matches!(
+                                name.as_str(),
+                                "intro"
+                                    | "opening"
+                                    | "opening credits"
+                                    | "opening titles"
+                                    | "opening sequence"
+                                    | "main title"
+                                    | "main titles"
+                                    | "title sequence"
+                                    | "theme song"
+                                    | "vignett"
+                                    | "åpningssekvens"
+                                    | "vorspann"
+                                    | "générique"
+                                    | "cabecera"
+                                    | "sigla"
+                                    | "オープニング"
+                            );
+                            current.other |= matches!(
+                                name.as_str(),
+                                "previously"
+                                    | "recap"
+                                    | "cold open"
+                                    | "teaser"
+                                    | "prologue"
+                                    | "logo"
+                                    | "end credits"
+                            ) || name.starts_with("previously on");
                         }
                         Ok(())
-                    })?;
+                    })?,
+                    _ => (),
                 }
                 Ok(())
             })?;
+            if !valid {
+                return Ok(());
+            }
+            if let Some(mut last) = previous.take() {
+                if last.end == 0 {
+                    last.end = current.start;
+                }
+                if last.end <= current.start
+                    && last.end <= LIMIT
+                    && (5000..=240000).contains(&last.end.saturating_sub(last.start))
+                {
+                    if spans.len() >= 64 {
+                        return Err(bad("Too many overlapping chapters."));
+                    }
+                    spans.push(last);
+                }
+            }
+            previous = Some(current);
+            Ok(())
+        })?;
+        if let Some(last) = previous {
+            if last.named
+                && last.end <= LIMIT
+                && (5000..=240000).contains(&last.end.saturating_sub(last.start))
+            {
+                if spans.len() >= 64 {
+                    return Err(bad("Too many overlapping chapters."));
+                }
+                spans.push(last);
+            }
         }
         Ok(())
     })?;
     Ok(spans)
+}
+fn chapters(ep: &Episode) -> io::Result<Vec<(u64, u64)>> {
+    Ok(chapter_spans(&ep.chapters)?
+        .into_iter()
+        .filter(|c| !c.other && (c.named || (19000..=185000).contains(&(c.end - c.start))))
+        .map(|c| (c.start, c.end))
+        .collect())
+}
+// Compression varies by source. Compare each keyframe with this video's
+// median, never with a fixed byte count. Small frames are only transition hints.
+fn transitions(keys: &[u64], video: &[(u64, u32)]) -> Vec<usize> {
+    let sizes: Vec<_> = keys
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let j = video.binary_search_by_key(t, |p| p.0).ok()?;
+            Some((i, video[j].1))
+        })
+        .collect();
+    if sizes.len() < 12 {
+        return vec![];
+    }
+    let mut sorted: Vec<_> = sizes.iter().map(|p| p.1).collect();
+    let mid = sorted.len() / 2;
+    let median = *sorted.select_nth_unstable(mid).1;
+    sizes
+        .into_iter()
+        .filter_map(|(i, n)| (n < median / 10).then_some(i))
+        .collect()
+}
+fn single_opening(
+    keys: &[u64],
+    video: &[(u64, u32)],
+    spans: &[Chapter],
+) -> Option<(usize, usize, &'static str)> {
+    let mut named = spans.iter().filter(|c| c.named && !c.other);
+    if let Some(c) = named.next() {
+        if named.next().is_some() {
+            return None;
+        }
+        return Some((
+            snap(keys, c.start)?,
+            snap(keys, c.end)?,
+            "Opening chapter identified by its title.",
+        ));
+    }
+    let changes = transitions(keys, video);
+    let near = |t: u64| changes.iter().any(|&i| keys[i].abs_diff(t) <= 500);
+    let mut candidates = vec![];
+    for c in spans.iter().filter(|c| !c.other) {
+        let (Some(l), Some(r)) = (snap(keys, c.start), snap(keys, c.end)) else {
+            continue;
+        };
+        let duration = c.end - c.start;
+        if !(15000..=185000).contains(&duration) {
+            continue;
+        }
+        let lead = (1500..=20000).contains(&c.start);
+        if (near(c.start) && near(c.end))
+            || (lead && (near(c.start) || near(c.end)) && (30000..=150000).contains(&duration))
+        {
+            candidates.push((
+                l,
+                r,
+                "Possible intro from chapter timing and video transitions.",
+            ));
+        }
+    }
+    if spans.is_empty() {
+        // Without chapters, group successive fades before considering a range.
+        let mut edges = vec![];
+        let mut last = None;
+        for i in changes {
+            if last.is_none_or(|t| keys[i] > t + 4000) {
+                edges.push(i);
+            }
+            last = Some(keys[i]);
+        }
+        for pair in edges.windows(2) {
+            let (l, r) = (pair[0], pair[1]);
+            if (30000..=150000).contains(&(keys[r] - keys[l])) {
+                candidates.push((l, r, "Possible intro from video transitions only."));
+            }
+        }
+    }
+    (candidates.len() == 1).then(|| candidates[0])
 }
 fn snap(keys: &[u64], target: u64) -> Option<usize> {
     let i = keys.partition_point(|t| *t < target);
@@ -673,8 +1018,8 @@ fn compare(
 pub fn detect(job: &Job, path: &Path, other: Option<&Path>) -> io::Result<Episode> {
     let mut ep = Episode::open(path, job)?;
     let (keys, a) = scan(&ep, job, "Reading episode video and audio")?;
-    ep.keys = keys;
-    ep.note = "Choose the cut points manually or compare another episode.".into();
+    ep.set_keys(keys);
+
     if let Some(other) = other {
         let reference = Episode::open(other, job)?;
         if reference.source.file == ep.source.file {
@@ -682,6 +1027,15 @@ pub fn detect(job: &Job, path: &Path, other: Option<&Path>) -> io::Result<Episod
         }
         let (_, b) = scan(&reference, job, "Reading comparison episode")?;
         compare(job, &mut ep, &reference, &a, &b)?;
+    } else if let Some((l, r, reason)) =
+        single_opening(&ep.keys, &a.video, &chapter_spans(&ep.chapters)?)
+    {
+        ep.suggestion = Some((l, r));
+        ep.note = format!(
+            "{reason} Single episode only. Check the range and preview the join before saving."
+        );
+    } else {
+        ep.note="No unique opening found. Choose a chapter, adjust the cut or add a comparison episode.".into();
     }
     ep.source.verify()?;
     Ok(ep)
@@ -810,7 +1164,14 @@ impl Episode {
         })
     }
 }
-fn hash(h: &mut Sha256, n: u64, t: u64, flags: u8, d: &[u8]) {
+fn hash(h: &mut Sha256, n: u64, t: u64, flags: u8, d: &[u8], group: Option<&[u8]>) {
+    if let Some(extra) = group {
+        h.update([1]);
+        h.update((extra.len() as u64).to_be_bytes());
+        h.update(extra);
+    } else {
+        h.update([0]);
+    }
     h.update(n.to_be_bytes());
     h.update(t.to_be_bytes());
     h.update([flags]);
@@ -830,6 +1191,43 @@ struct Piece<'a> {
     headers: Option<&'a [u8]>,
     stage: &'a str,
     uncut: bool,
+}
+fn edit_group(extra: &mut Vec<u8>, kind: Kind, t: u64, cut: &Cut, uncut: bool) -> io::Result<()> {
+    let Cut {
+        from,
+        start,
+        end,
+        to,
+    } = *cut;
+    let limit = if t < start { start } else { to };
+    let mut adjusted = vec![];
+    fields(extra, |id, v| {
+        if id == 0x9b && kind == Kind::Subtitle {
+            adjusted.extend(el_uint(id, uint(v)?.min(limit.saturating_sub(t))));
+        } else {
+            if id == 0xfb {
+                let shift = 64 - v.len() * 8;
+                let delta = ((uint(v)? << shift) as i64) >> shift;
+                if !uncut
+                    && delta != 0
+                    && !t.checked_add_signed(delta).is_some_and(|target| {
+                        target >= from
+                            && target < to
+                            && (target < start) == (t < start)
+                            && (target >= end) == (t >= end)
+                    })
+                {
+                    return Err(bad(
+                        "A block depends on a frame outside the cut. Choose another keyframe.",
+                    ));
+                }
+            }
+            adjusted.extend(el(id, v));
+        }
+        Ok(())
+    })?;
+    *extra = adjusted;
+    Ok(())
 }
 fn append<W: Write + Seek>(
     job: &Job,
@@ -859,14 +1257,9 @@ fn append<W: Write + Seek>(
     // TrueHD minor access units need decoder state from a preceding major sync.
     // Wait for the first major sync independently on each side of the splice.
     let mut synced = std::collections::BTreeSet::new();
-    ep.walk(job, to, stage, |n, t, flags, d| {
+    ep.walk(job, to, stage, |n, t, flags, d, mut group| {
         if remap.is_some_and(|map| !map.contains_key(&n)) {
             return Ok(());
-        }
-        if flags & 127 != 0 {
-            return Err(bad(
-                "Laced or special blocks cannot be copied by this preview.",
-            ));
         }
         let kind = ep.kinds[&n];
         let keep = if uncut {
@@ -925,10 +1318,19 @@ fn append<W: Write + Seek>(
                 kind,
                 (time * TIMESTAMP_SCALE_NS) as i64,
                 0,
-                flags == 128,
+                flags & 128 != 0,
                 d,
             )?;
-            hash(expected, n, time, flags, d);
+            if let Some(extra) = &mut group {
+                edit_group(extra, kind, t, &cut, uncut)?;
+            }
+            hash(expected, n, time, flags, d, group.as_deref());
+            let written = writer
+                .blocks
+                .last_mut()
+                .ok_or_else(|| bad("Block was not queued."))?;
+            written.flags = flags;
+            written.group = group;
         }
         Ok(())
     })?;
@@ -1087,8 +1489,8 @@ pub fn save_filtered(
         job,
         saved.duration,
         "Verifying every retained packet",
-        |n, t, flags, d| {
-            hash(&mut actual, n, t, flags, d);
+        |n, t, flags, d, group| {
+            hash(&mut actual, n, t, flags, d, group.as_deref());
             Ok(())
         },
     )?;
@@ -1100,9 +1502,126 @@ pub fn save_filtered(
     file.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(summary.bytes)
 }
+#[test]
+fn grouped_block_metadata_and_invalid_inputs() {
+    let block = el(0xa1, &[129, 0, 0, 0, 1]);
+    let duration = el_uint(0x9b, 1500);
+    let reference = el(0xfb, &[0xff]);
+    let group = [duration.clone(), block.clone(), reference.clone()].concat();
+    let (bytes, side, key) = unpack_group(&group).unwrap();
+    assert_eq!(bytes, &[129, 0, 0, 0, 1]);
+    assert!(!key);
+    assert_eq!(side, [duration.clone(), reference].concat());
+    assert!(unpack_group(&duration).is_err());
+    assert!(unpack_group(&[block.clone(), block.clone()].concat()).is_err());
+    assert!(unpack_group(&[block, duration.clone(), duration].concat()).is_err());
+}
+
+#[test]
+fn audio_laces_validate_before_emitting() {
+    for (mode, raw) in [
+        (2, &[2, 2, 1, 1, 2, 3, 4][..]),
+        (4, &[1, 1, 2, 3, 4]),
+        (6, &[2, 130, 190, 1, 2, 3, 4]),
+    ] {
+        let mut out = vec![];
+        lace(mode, raw, |_, b| {
+            out.push(b);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(out[0], &[1, 2]);
+        assert_eq!(out.concat(), &[1, 2, 3, 4]);
+        assert_eq!(out.len(), if mode == 4 { 2 } else { 3 });
+    }
+    for (mode, raw) in [
+        (2, &[1, 255][..]),
+        (4, &[1, 1, 2, 3]),
+        (6, &[2, 130, 129, 1, 2, 3, 4]),
+    ] {
+        assert!(lace(mode, raw, |_, _| panic!("invalid lace")).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_episode_named_opening_after_cold_open() {
+        let atom = |t: u64, label: &str| {
+            el(
+                0xb6,
+                &[
+                    el_uint(0x91, t * TIMESTAMP_SCALE_NS),
+                    el(0x80, &el(0x85, label.as_bytes())),
+                ]
+                .concat(),
+            )
+        };
+        let data = el(
+            0x45b9,
+            &[
+                atom(0, "Previously on"),
+                atom(92000, "Cold open"),
+                atom(201000, "Opening Credits"),
+                atom(213000, "Act I"),
+            ]
+            .concat(),
+        );
+        let spans = chapter_spans(&data).unwrap();
+        let keys = [0, 92000, 201000, 213000];
+        assert_eq!(
+            single_opening(&keys, &[], &spans).map(|(l, r, _)| (l, r)),
+            Some((2, 3))
+        );
+        assert!(single_opening(&keys, &[], &[spans[2], spans[2]]).is_none());
+    }
+    #[test]
+    fn single_episode_uses_transitions_and_declines_ambiguous_ranges() {
+        let keys: Vec<_> = (0..=300).map(|i| i * 1000).collect();
+        let mut video: Vec<_> = keys.iter().map(|&k| (k, 50000)).collect();
+        assert!(single_opening(&keys, &video, &[]).is_none());
+        for i in [0, 7, 92] {
+            video[i].1 = 600;
+        }
+        let pick =
+            |frames: &[(u64, u32)]| single_opening(&keys, frames, &[]).map(|(l, r, _)| (l, r));
+        assert_eq!(pick(&video), Some((7, 92)));
+        video[170].1 = 600;
+        assert_eq!(pick(&video), None);
+        let recap = Chapter {
+            start: 7000,
+            end: 92000,
+            other: true,
+            ..Default::default()
+        };
+        assert!(single_opening(&keys, &video, &[recap]).is_none());
+    }
+    #[test]
+    fn shifted_grid_recovers_edits_across_block_boundaries() {
+        let make = |mut seed: u32| {
+            (0..BLOCK * 12)
+                .map(|i| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (i as u64 * 42, 1000 + (seed >> 14))
+                })
+                .collect::<Vec<_>>()
+        };
+        let a = make(125);
+        let mut b = make(73);
+        for k in [0, 3, 6, 9] {
+            let i = k * BLOCK + BLOCK / 3;
+            b[i..i + BLOCK].copy_from_slice(&a[i..i + BLOCK]);
+        }
+        assert!(!aligned_video(
+            &complexity(&a),
+            &complexity(&b),
+            a.len(),
+            b.len(),
+            0
+        ));
+        assert!(shared_video(&a, &b));
+    }
     #[test]
     fn video_recognizes_edits_but_rejects_unrelated_or_periodic_frames() {
         let generate = |mut seed: u32| -> Vec<_> {

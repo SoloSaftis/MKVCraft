@@ -220,7 +220,7 @@ pub fn prepare(job: &Job, paths: &[PathBuf]) -> io::Result<Plan> {
             return Err(bad("Episode metadata exceeds the season limits."));
         }
         let (keys, a) = scan(&ep, job, &stage)?;
-        ep.keys = keys;
+        ep.set_keys(keys);
         if let Some((first, b)) = &reference {
             compare(job, &mut ep, first, &a, b)?;
         } else {
@@ -421,8 +421,8 @@ pub fn save_movie(
         job,
         duration,
         "Verifying season packet hashes",
-        |n, t, flags, d| {
-            hash(&mut actual, n, t, flags, d);
+        |n, t, flags, d, group| {
+            hash(&mut actual, n, t, flags, d, group.as_deref());
             Ok(())
         },
     )?;

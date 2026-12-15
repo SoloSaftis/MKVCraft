@@ -19,10 +19,20 @@ pub type Result<T> = std::result::Result<T, String>;
 pub struct Job {
     pub checks: Arc<Mutex<BTreeMap<&'static str, bool>>>,
     cancel: Arc<AtomicBool>,
+    overlap: Arc<Mutex<Duration>>,
     measured: Arc<Mutex<Option<Measured>>>,
     pub progress: Arc<Mutex<(String, f32)>>,
 }
+const PARALLEL_LIMIT: u64 = 512 << 20;
 impl Job {
+    // Large sources are verified sequentially to avoid thrashing external disks.
+    fn projected_time(&self, elapsed: Duration, source_bytes: u64) -> f64 {
+        if source_bytes > PARALLEL_LIMIT {
+            (elapsed + *self.overlap.lock().unwrap()).as_secs_f64()
+        } else {
+            elapsed.as_secs_f64()
+        }
+    }
     fn record(&self, name: &'static str, passed: bool) {
         self.checks.lock().unwrap().insert(name, passed);
     }
@@ -677,6 +687,79 @@ pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
     })
 }
 const LONG: Duration = Duration::from_secs(7 * 86400);
+// Attached pictures are emitted once at the start. Waiting for FFmpeg to
+// demux a second packet can read the entire movie on large Matroska files.
+fn picture(job: &Job, m: &Media, index: usize, path: Option<&Path>) -> Result<u64> {
+    let mut cmd = tool("ffprobe");
+    let count = m.streams().iter().filter(|s| cover(s)).count();
+    let mut selected = false;
+    cmd.args([
+        "-read_intervals",
+        &format!("%+#{count}"),
+        "-show_packets",
+        "-show_entries",
+        if path.is_some() {
+            "packet=stream_index,size,data,data_hash"
+        } else {
+            "packet=stream_index,size"
+        },
+        "-of",
+        "default=nw=1",
+    ]);
+    if path.is_some() {
+        cmd.args(["-show_data", "-show_data_hash", "sha256"]);
+    }
+    input(&mut cmd, &m.file);
+    let mut size = None;
+    let mut bytes = Vec::new();
+    let mut hash = String::new();
+    job.run(&mut cmd, Duration::from_secs(60), |line| {
+        if let Some(i) = line.strip_prefix("stream_index=") {
+            selected = i.parse::<usize>() == Ok(index);
+            return Ok(());
+        }
+        if !selected {
+            return Ok(());
+        }
+        if let Some(n) = line.strip_prefix("size=") {
+            let n = n.parse::<usize>().map_err(|_| "Invalid artwork size.")?;
+            if !(1..=33554432).contains(&n) || size.replace(n).is_some() {
+                return Err("Missing or oversized artwork.".into());
+            }
+        } else if let Some(s) = line.strip_prefix("data_hash=SHA256:") {
+            hash = s.to_owned()
+        } else if !line.is_empty() && line != "data=" {
+            let (offset, data) = line.split_once(": ").ok_or("Unexpected artwork data.")?;
+            if usize::from_str_radix(offset, 16) != Ok(bytes.len()) {
+                return Err("Incorrect artwork offset.".into());
+            }
+            let left = size
+                .ok_or("Missing artwork size.")?
+                .checked_sub(bytes.len())
+                .ok_or("Artwork too large.")?;
+            let count = left.min(16);
+            let digits: String = data
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .take(count * 2)
+                .collect();
+            if count == 0 || digits.len() != count * 2 {
+                return Err("Invalid artwork bytes.".into());
+            }
+            bytes.extend(hex::decode(digits).map_err(|_| "Invalid artwork bytes.")?);
+        }
+        Ok(())
+    })?;
+    let n = size.ok_or("No attached picture packet.")?;
+    if let Some(path) = path {
+        if bytes.len() != n || hex::encode(Sha256::digest(&bytes)) != hash {
+            return Err("Cover picture verification failed.".into());
+        }
+        fs::write(path, &bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(n as u64)
+}
+
 // Extract exactly one compressed packet. Output names are generated inside a
 // private directory, never derived from untrusted Matroska attachment names.
 fn packet(job: &Job, m: &Media, index: usize, path: &Path) -> Result<()> {
@@ -1137,7 +1220,11 @@ pub fn sample(
     let optimized = fs::metadata(&dst).map_err(|e| e.to_string())?.len();
     let estimate = project(
         m.duration,
-        &[(measured.duration, optimized, start.elapsed().as_secs_f64())],
+        &[(
+            measured.duration,
+            optimized,
+            job.projected_time(start.elapsed(), m.len),
+        )],
         0,
     )?;
     m.unchanged()?;
@@ -1207,10 +1294,7 @@ pub fn estimate(job: &Job, m: &Media, enc: &Encoder, q: usize, gpu: bool) -> Res
     let mut fixed = 0u64;
     for (i, t) in m.streams().iter().enumerate() {
         if cover(t) {
-            let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let path = tmp.path().join("picture");
-            packet(job, m, i, &path)?;
-            fixed += fs::metadata(path).map_err(|e| e.to_string())?.len();
+            fixed += picture(job, m, i, None)?;
         } else if t["codec_type"] == "attachment" {
             fixed = fixed.saturating_add(t["extradata_size"].as_u64().unwrap_or(0));
         }
@@ -1259,7 +1343,11 @@ pub fn estimate(job: &Job, m: &Media, enc: &Encoder, q: usize, gpu: bool) -> Res
         let start = Instant::now();
         encode(&sub, &clip, &dst, enc, q, gpu)?;
         let bytes = fs::metadata(dst).map_err(|e| e.to_string())?.len();
-        measures.push((clip.duration, bytes, start.elapsed().as_secs_f64()));
+        measures.push((
+            clip.duration,
+            bytes,
+            sub.projected_time(start.elapsed(), m.len),
+        ));
     }
     m.unchanged()?;
     job.check()?;
@@ -1288,7 +1376,15 @@ pub fn encode(
     }
     m.unchanged()?;
     let av1 = enc.codec.contains("av1");
-    let before = scan(job, m, "Checking original frames and tracks", av1)?;
+    // Small samples fit in the file cache. Audit them while the hardware
+    // encoder runs. Keep large HDD reads sequential and bounded.
+    *job.overlap.lock().unwrap() = Duration::ZERO;
+    let parallel = m.len <= PARALLEL_LIMIT
+        && !enc.codec.starts_with("lib")
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 8);
+    let audit = || scan(job, m, "Checking original frames and tracks", av1);
+    let before = if parallel { None } else { Some(audit()?) };
+
     m.unchanged()?;
     let dir = tempfile::tempdir_in(dest.parent().ok_or("Choose an output folder.")?)
         .map_err(|e| e.to_string())?;
@@ -1335,7 +1431,7 @@ pub fn encode(
                 return Err("Unsupported cover attachment name.".into());
             }
             let path = dir.path().join(format!("cover-{i}.img"));
-            packet(job, m, i, &path)?;
+            picture(job, m, i, Some(&path))?;
             covers.push((stream, path));
         } else {
             c.args(["-map", &format!("0:{i}")]);
@@ -1387,18 +1483,46 @@ pub fn encode(
     }
     c.arg(&tmp);
     job.status("Encoding video and copying tracks", 0.);
-    job.run(&mut c, LONG, |s| {
-        if let Some(t) = s
-            .strip_prefix("out_time_us=")
-            .and_then(|s| s.parse::<f64>().ok())
-        {
-            job.status(
-                "Encoding video and copying tracks",
-                (t / 1e6 / m.duration.max(0.001)) as f32,
-            );
-        }
-        Ok(())
-    })?;
+    let mut run_encoder = || {
+        job.run(&mut c, LONG, |s| {
+            if let Some(t) = s
+                .strip_prefix("out_time_us=")
+                .and_then(|s| s.parse::<f64>().ok())
+            {
+                job.status(
+                    "Encoding video and copying tracks",
+                    (t / 1e6 / m.duration.max(0.001)) as f32,
+                );
+            }
+            Ok(())
+        })
+    };
+    let before = if let Some(before) = before {
+        run_encoder()?;
+        before
+    } else {
+        std::thread::scope(|scope| -> Result<Audit> {
+            let audit_job = Job {
+                cancel: job.cancel.clone(),
+                ..Default::default()
+            };
+            let wall = Instant::now();
+            let handle = scope.spawn(move || {
+                let start = Instant::now();
+                let checked = scan(&audit_job, m, "Checking source", av1);
+                (checked, start.elapsed())
+            });
+            let start = Instant::now();
+            let encoded = run_encoder();
+            let encoding = start.elapsed();
+            let (checked, auditing) = handle
+                .join()
+                .map_err(|_| "Source verification stopped unexpectedly.")?;
+            *job.overlap.lock().unwrap() = (encoding + auditing).saturating_sub(wall.elapsed());
+            encoded?;
+            checked
+        })?
+    };
     job.record("encode", true);
     if native {
         job.record("hardware", true);

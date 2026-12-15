@@ -675,7 +675,7 @@ fn write_title<W: Write + Seek>(
                 }
                 let q = heap.pop().unwrap();
                 heap_bytes -= q.data.len();
-                write_one(&mut writer, tracks, q)?;
+                write_one(&mut writer, tracks, q, &heap)?;
             }
             progress(((done_bytes + pos.min(*size)) as f64 / total_bytes as f64) as f32);
             if eof || past_end {
@@ -713,7 +713,7 @@ fn write_title<W: Write + Seek>(
         }
     }
     while let Some(q) = heap.pop() {
-        write_one(&mut writer, tracks, q)?;
+        write_one(&mut writer, tracks, q, &heap)?;
     }
     let (mut w, summary) = writer
         .finish()
@@ -724,18 +724,38 @@ fn write_title<W: Write + Seek>(
     Ok(())
 }
 
+// A visible PGS presentation ends at the next display set on this track.
+// Only use known timestamps within the existing bounded reorder window.
+fn subtitle_duration(q: &Queued, pending: &BinaryHeap<Queued>) -> i64 {
+    if q.duration != 0 || q.data.len() < 14 || q.data[0] != 0x16 || q.data[13] == 0 {
+        return q.duration;
+    }
+    pending
+        .iter()
+        .filter(|p| p.track == q.track && p.time > q.time && p.data.first() == Some(&0x16))
+        .map(|p| p.time - q.time)
+        .min()
+        .unwrap_or(0)
+}
+
 fn write_one<W: Write + Seek>(
     writer: &mut MkvWriter<W>,
     tracks: &mut [OutTrack],
     q: Queued,
+    pending: &BinaryHeap<Queued>,
 ) -> Result<(), String> {
     let t = &mut tracks[q.track];
     t.report.frames += 1;
     t.report.bytes += q.data.len() as u64;
+    let duration = if t.kind == Kind::Subtitle {
+        subtitle_duration(&q, pending)
+    } else {
+        q.duration
+    };
     // 90 kHz units to nanoseconds.
     let ns = |v: i64| v * 100_000 / 9;
     writer
-        .write_frame(t.number, t.kind, ns(q.time), ns(q.duration), q.key, &q.data)
+        .write_frame(t.number, t.kind, ns(q.time), ns(duration), q.key, &q.data)
         .map_err(|e| format!("Writing the file failed: {e}"))
 }
 
@@ -1264,6 +1284,26 @@ pub fn backup_disc(
         )));
     }
     finish(saved, failed);
+}
+
+#[test]
+fn subtitle_timing_uses_same_track_and_keeps_clears() {
+    let cue = |track, time, objects| Queued {
+        track,
+        time,
+        sort: time,
+        seq: 0,
+        key: true,
+        duration: 0,
+        data: vec![0x16, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, objects],
+    };
+    let visible = cue(0, 100, 1);
+    let mut pending = BinaryHeap::from([cue(1, 110, 0)]);
+    assert_eq!(subtitle_duration(&visible, &pending), 0);
+    pending.push(cue(0, 200, 0));
+    pending.push(cue(0, 300, 1));
+    assert_eq!(subtitle_duration(&visible, &pending), 100);
+    assert_eq!(subtitle_duration(&cue(0, 200, 0), &pending), 0);
 }
 
 #[cfg(test)]

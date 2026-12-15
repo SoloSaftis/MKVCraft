@@ -146,14 +146,51 @@ pub struct Picker {
     open: bool,
     hint: String,
     subtitles: bool,
+    season: bool,
 }
 impl Picker {
     pub fn start(&mut self, mut rows: Vec<Row>, hint: &str) {
         rows.sort_by_key(|r| (r.group, !r.audio, std::cmp::Reverse(r.rank())));
+        self.season = false;
         self.subtitles = !rows.iter().any(|r| r.audio);
         self.rows = rows;
         self.hint = hint.into();
         self.open = true;
+    }
+    pub fn start_season(&mut self, rows: Vec<Row>) {
+        self.start(
+            rows,
+            "Checked tracks are kept in the season movie and join previews.",
+        );
+        self.season = true;
+    }
+    fn deselect_partial(&mut self) {
+        for row in &mut self.rows {
+            if row.partial {
+                row.keep = false;
+            }
+        }
+    }
+    fn season_filter(&mut self, ui: &mut egui::Ui) {
+        let count = self.rows.iter().filter(|r| r.keep && r.partial).count();
+        ui.horizontal_wrapped(|ui| {
+            let button = egui::Button::new("Deselect tracks with gaps");
+            if ui.add_enabled(count > 0, button)
+                .on_hover_text("Uncheck audio and subtitles missing from any episode. Other selections stay unchanged.")
+                .clicked()
+            {
+                self.deselect_partial();
+            }
+            let remaining = self.rows.iter().filter(|r| r.keep && r.partial).count();
+            if remaining == 0 {
+                ui.weak("All checked tracks are present in every episode.");
+            } else {
+                ui.label(format!("Audio and subtitles with gaps · {remaining} selected"));
+            }
+        });
+        if self.rows.iter().any(|r| r.audio) && !self.rows.iter().any(|r| r.audio && !r.partial) {
+            ui.colored_label(look::pal(ui).warn, "No audio track covers every episode. Keep enough tracks to provide sound in each episode.");
+        }
     }
     fn best(&mut self) {
         let mut seen = BTreeSet::new();
@@ -182,13 +219,17 @@ impl Picker {
             ui.set_width(740f32.min((ctx.content_rect().width() - 54.).max(220.)));
             close = look::dialog_header(ui, "Audio & subtitles");
             ui.label(&self.hint);
+            if self.season {
+                self.season_filter(ui);
+            }
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.subtitles, false, "Audio");
                 ui.selectable_value(&mut self.subtitles, true, "Subtitles");
                 ui.label(summary(&self.rows));
             });
             let audio = !self.subtitles;
-            egui::ScrollArea::vertical().id_salt(("tracks", audio)).max_height((ctx.content_rect().height() - 225.).max(90.)).show(ui, |ui| {
+            let reserved = if self.season { 290. } else { 225. };
+            egui::ScrollArea::vertical().id_salt(("tracks", audio)).max_height((ctx.content_rect().height() - reserved).max(90.)).show(ui, |ui| {
                 if audio {
                     ui.label("Recommended tracks appear first. Ranking favors full coverage, main audio, original tags, lossless sound and channel count.");
                     if !self.rows.iter().any(|r| r.audio && r.original) {
@@ -268,7 +309,8 @@ impl Picker {
             ui.separator();
             let valid = self.valid();
             if !valid {
-                ui.colored_label(look::pal(ui).warn, "Keep at least one audio track for each title with sound.");
+                let warning = if self.season { "Choose audio on the Audio tab before applying." } else { "Keep at least one audio track for each title with sound." };
+                ui.colored_label(look::pal(ui).warn, warning);
             }
             ui.horizontal(|ui| {
                 apply = look::primary_button(ui, "Apply selection", valid).clicked();
@@ -289,6 +331,44 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn season_filter_preserves_manual_choices_and_handles_both_tabs() {
+        let main = Row::new(1, true, "eng", "A_TRUEHD");
+        let mut extra = Row::new(14, true, "eng", "A_AC3");
+        extra.partial = true;
+        let mut missing = Row::new(15, false, "nor", "S_HDMV/PGS");
+        missing.partial = true;
+        missing.forced = true;
+        let mut off = Row::new(16, false, "eng", "S_HDMV/PGS");
+        off.keep = false;
+        let sub = Row::new(17, false, "nor", "S_HDMV/PGS");
+        let mut picker = Picker::default();
+        picker.start_season(vec![main, extra, missing, off, sub]);
+        picker.subtitles = true;
+        picker.deselect_partial();
+        picker.deselect_partial();
+        assert!(picker.valid());
+        assert_eq!(
+            picker
+                .rows
+                .iter()
+                .filter(|r| r.keep)
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            [1, 17]
+        );
+        picker.start(Vec::new(), "");
+        assert!(!picker.season);
+    }
+    #[test]
+    fn filtering_cannot_apply_a_silent_season() {
+        let mut only = Row::new(1, true, "eng", "A_AC3");
+        only.partial = true;
+        let mut picker = Picker::default();
+        picker.start_season(vec![only]);
+        picker.deselect_partial();
+        assert!(!picker.valid());
+    }
     #[test]
     fn disc_keeps_video_and_unselected_titles() {
         use crate::codecs::Codec;
