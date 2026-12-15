@@ -1,6 +1,8 @@
 //! Writes Matroska (MKV) files, and reads them back to check them. Format: RFC 8794 (EBML)
 //! and RFC 9559 (Matroska).
 
+#[path = "intro.rs"]
+pub mod intro;
 use crate::codecs::{Kind, TrackInit};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 

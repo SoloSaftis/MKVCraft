@@ -1,6 +1,10 @@
 //! A separate native process, without a drive monitor or access to the main window state.
 use crate::{
     look,
+    mkv::intro::{
+        self,
+        season::{self, Selection},
+    },
     optimizer::{self, Encoder, Job, Media, Result},
 };
 use eframe::egui;
@@ -57,13 +61,17 @@ pub fn open() -> eframe::Result {
                 });
             }
             look::set_theme(&cc.egui_ctx, crate::settings::Settings::load().theme);
-            let mut window = Window::default();
-            window.detect();
-            Ok(Box::new(window))
+            Ok(Box::new(Window::default()))
         }),
     )
 }
 enum Event {
+    Season(Arc<season::Plan>),
+    SeasonJoin(usize, tempfile::TempDir),
+    Movie(PathBuf, u64),
+    Intro(Arc<intro::Episode>),
+    Join(tempfile::TempDir),
+    Edited(PathBuf, u64),
     Detected(Vec<Encoder>),
     Analyzed(Arc<Media>),
     Estimated(optimizer::Estimate),
@@ -72,6 +80,9 @@ enum Event {
 }
 #[derive(Default)]
 struct Window {
+    tab: Tab,
+    season: SeasonPane,
+    intro: IntroPane,
     encoders: Vec<Encoder>,
     encoder: usize,
     quality: usize,
@@ -142,6 +153,27 @@ impl Window {
         self.task = None;
         self.note.clear();
         match result {
+            Ok(Event::Season(p)) => self.season.review(p),
+            Ok(Event::SeasonJoin(i, d)) => {
+                self.season.preview = Some((i, d));
+                self.note = "Join ready. Use Play preview beside that episode.".into();
+            }
+            Ok(Event::Movie(path, n)) => {
+                self.season.saved = Some(path);
+                self.note = format!("Season saved and verified • {}", optimizer::size(n));
+            }
+            Ok(Event::Intro(ep)) => {
+                (self.intro.left, self.intro.right) = ep.suggestion.unwrap_or((0, 1));
+                self.intro.found = Some(ep);
+            }
+            Ok(Event::Join(dir)) => {
+                self.intro.preview = Some(dir);
+                self.note = "Preview ready. Play it before saving.".into();
+            }
+            Ok(Event::Edited(path, n)) => {
+                self.intro.saved = Some(path);
+                self.note = format!("Saved and verified {}", optimizer::size(n));
+            }
             Ok(Event::Detected(list)) => {
                 self.encoders = list;
                 self.encoder = 0;
@@ -150,7 +182,10 @@ impl Window {
             Ok(Event::Analyzed(m)) => {
                 self.scene_start = "00:00:00".into();
                 self.scene_length = (m.duration.floor() as u32).clamp(1, 15);
-                self.media = Some(m)
+                self.media = Some(m);
+                if self.encoders.is_empty() {
+                    self.detect();
+                }
             }
             Ok(Event::Sample(s)) => {
                 self.estimate = Some(s.estimate.clone());
@@ -211,7 +246,7 @@ impl Window {
             if cpu {
                 ui.weak("Software encoding uses the CPU and can take much longer. Compare samples before choosing.");
             } else {
-                ui.checkbox(&mut self.gpu_decode,"Also use the GPU to decode the source")
+                ui.checkbox(&mut self.gpu_decode, "Also use the GPU to decode the source")
                     .on_hover_text("Video encoding already uses this GPU. Disable decoding if the driver rejects your file.");
             }
         }
@@ -758,6 +793,51 @@ impl Window {
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.poll(ui.ctx());
+        egui::Panel::top("optimizer_tabs").show(ui, |ui| {
+            ui.add_enabled_ui(self.task.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    let old = self.tab;
+                    ui.selectable_value(&mut self.tab, Tab::Optimize, "Video optimization");
+                    ui.selectable_value(&mut self.tab, Tab::Intro, "Intro removal");
+                    ui.selectable_value(&mut self.tab, Tab::Season, "Season Movie");
+                    if old != self.tab {
+                        self.note.clear();
+                        self.error = false
+                    }
+                });
+            });
+        });
+        if self.tab == Tab::Season {
+            if self.task.is_some() || !self.note.is_empty() {
+                egui::Panel::bottom("season_status").show(ui, |ui| {
+                    if let Some((job, _)) = &self.task {
+                        let (stage, f) = job.progress.lock().unwrap().clone();
+                        look::bar(ui, &stage, f);
+                        if ui.button("Cancel task").clicked() {
+                            job.cancel();
+                        }
+                    }
+                    if !self.note.is_empty() {
+                        let p = look::pal(ui);
+                        ui.colored_label(if self.error { p.warn } else { p.ok }, &self.note);
+                    }
+                });
+            }
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("season")
+                    .show(ui, |ui| self.season_panel(ui));
+            });
+            return;
+        }
+        if self.tab == Tab::Intro {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("intro_tab")
+                    .show(ui, |ui| self.intro_panel(ui));
+            });
+            return;
+        }
         egui::Panel::bottom("movie_actions")
             .min_size(168.)
             .show(ui, |ui| {
@@ -783,5 +863,535 @@ impl eframe::App for Window {
                 }
             });
         });
+    }
+}
+
+#[derive(Default)]
+struct IntroPane {
+    episode: PathBuf,
+    other: PathBuf,
+    found: Option<Arc<intro::Episode>>,
+    left: usize,
+    right: usize,
+    preview: Option<tempfile::TempDir>,
+    reviewed: bool,
+    saved: Option<PathBuf>,
+}
+impl IntroPane {
+    fn reset(&mut self) {
+        self.preview = None;
+        self.reviewed = false;
+        self.saved = None;
+    }
+    fn pick(ui: &mut egui::Ui, title: &str, file: &mut PathBuf) -> bool {
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(title).clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Matroska", &["mkv"])
+                    .pick_file()
+                {
+                    *file = p;
+                    changed = true
+                }
+            }
+            if let Some(name) = file.file_name() {
+                ui.strong(name.to_string_lossy())
+                    .on_hover_text(file.display().to_string());
+            } else {
+                ui.weak("No episode selected");
+            }
+        });
+        changed
+    }
+    fn point(
+        ui: &mut egui::Ui,
+        title: &str,
+        pos: &mut usize,
+        range: std::ops::RangeInclusive<usize>,
+        keys: &[u64],
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(title);
+            if ui
+                .add_enabled(*pos > *range.start(), egui::Button::new("−"))
+                .clicked()
+            {
+                *pos -= 1
+            }
+            if ui
+                .add_enabled(*pos < *range.end(), egui::Button::new("+"))
+                .clicked()
+            {
+                *pos += 1
+            }
+            let ms = keys[*pos];
+            ui.strong(format!(
+                "{}.{:03}",
+                optimizer::timecode(ms / 1000),
+                ms % 1000
+            ));
+            ui.add(egui::Slider::new(pos, range).show_value(false));
+        });
+    }
+}
+impl Window {
+    fn intro_panel(&mut self, ui: &mut egui::Ui) {
+        let p = look::pal(ui);
+        ui.label(look::heading("Remove a repeated intro", 23.).color(p.strong));
+        ui.label("Compare two finished episodes. Only the first episode gets an edited copy. Both originals stay untouched.");
+        ui.add_space(10.);
+        let busy = self.task.is_some();
+        ui.add_enabled_ui(!busy, |ui| {
+            Self::section(ui, "1. Choose episodes", |ui| {
+                let mut changed = IntroPane::pick(ui, "Episode to edit…", &mut self.intro.episode);
+                if !self.source.as_os_str().is_empty() && self.intro.episode != self.source && ui.button("Use the movie open in Video Optimizer").clicked() {
+                    self.intro.episode = self.source.clone();
+                    changed = true;
+                }
+                changed |= IntroPane::pick(ui, "Compare with…", &mut self.intro.other);
+                if !self.intro.other.as_os_str().is_empty() && ui.small_button("Clear comparison").clicked() {
+                    self.intro.other.clear();
+                    changed = true
+                }
+                if changed {
+                    self.intro.found = None;
+                    self.intro.reset();
+                    self.note.clear()
+                }
+                ui.label("Automatic detection compares the first 10 minutes of Dolby Digital audio. Different recap lengths are OK.");
+                ui.weak("Choose only the first episode to set times manually. Use completed MKVCraft backups with a single video track.");
+                let reference = (!self.intro.other.as_os_str().is_empty()).then(|| self.intro.other.clone());
+                if ui
+                    .add_enabled(
+                        !self.intro.episode.as_os_str().is_empty(),
+                        egui::Button::new(if reference.is_some() { "Find shared intro" } else { "Load cut points for manual editing" }).min_size(egui::vec2(180., 32.)),
+                    )
+                    .clicked()
+                {
+                    self.intro.found = None;
+                    self.intro.reset();
+                    let path = self.intro.episode.clone();
+                    self.start("Reading episodes", move |job| intro::detect(job, &path, reference.as_deref()).map(|v| Event::Intro(Arc::new(v))).map_err(|e| e.to_string()));
+                }
+            });
+            ui.add_space(10.);
+            Self::section(ui, "2. Review the cut", |ui| {
+                let Some(ep) = self.intro.found.clone() else {
+                    ui.weak("After scanning, adjust the first and last keyframes and preview the join.");
+                    return;
+                };
+                ui.label(&ep.note);
+                let old = (self.intro.left, self.intro.right);
+                IntroPane::point(ui, "Stop here", &mut self.intro.left, 0..=self.intro.right - 1, &ep.keys);
+                IntroPane::point(ui, "Resume here", &mut self.intro.right, self.intro.left + 1..=ep.keys.len() - 1, &ep.keys);
+                if let Some(pair) = ep.suggestion {
+                    if ui.small_button("Restore detected range").clicked() {
+                        (self.intro.left, self.intro.right) = pair
+                    }
+                }
+                let (l, r) = (self.intro.left, self.intro.right);
+                if old != (l, r) {
+                    self.intro.reset();
+                    self.note.clear()
+                }
+                let (a, b) = (ep.keys[l], ep.keys[r]);
+                ui.strong(format!("Remove {:.2} seconds   ·   Estimated savings {} at average bitrate", (b - a) as f64 / 1000., optimizer::size(ep.estimate(a, b))));
+                ui.label("Cuts follow video keyframes. Check dialogue and subtitles at the join.");
+                if ep.has_truehd() {
+                    ui.weak("TrueHD resumes at its next sync point. You may hear a brief gap.");
+                }
+                if ui.add(egui::Button::new("Create join preview").min_size(egui::vec2(185., 32.))).clicked() {
+                    self.intro.reset();
+                    self.start("Preparing preview", move |job| {
+                        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+                        intro::save(job, &ep, l, r, &dir.path().join("Join.mkv"), intro::Export::Preview).map_err(|e| e.to_string())?;
+                        Ok(Event::Join(dir))
+                    });
+                }
+                if let Some(dir) = &self.intro.preview {
+                    let path = dir.path().join("Join.mkv");
+                    if ui.button("Play in default player").on_hover_text(path.display().to_string()).clicked() {
+                        let opener = if cfg!(windows) {
+                            "explorer.exe"
+                        } else if cfg!(target_os = "macos") {
+                            "/usr/bin/open"
+                        } else {
+                            "xdg-open"
+                        };
+                        match Command::new(opener).arg(&path).spawn() {
+                            Ok(mut child) => {
+                                std::thread::spawn(move || {
+                                    let _ = child.wait();
+                                });
+                            }
+                            Err(_) => {
+                                self.note = format!("Open {}", path.display());
+                            }
+                        }
+                    }
+                    ui.checkbox(&mut self.intro.reviewed, "I reviewed the cut points and want to save this selection.");
+                }
+            });
+            ui.add_space(10.);
+            Self::section(ui, "3. Save the intro or the edited episode", |ui| {
+                ui.label("Copies the retained video, audio and subtitle packets without re-encoding. Rebuilds chapters and the seek index.");
+                ui.weak("Custom container tags are omitted. Packet verification cannot guarantee playback on every device.");
+                ui.label("Save the intro once for your season, then save each edited episode separately. Episodes can have different opening credits.");
+                ui.horizontal_wrapped(|ui| {
+                    for (label, suffix, mode) in [("Save intro only…", "intro", intro::Export::Intro), ("Save episode without intro…", "no-intro", intro::Export::Episode)] {
+                        if ui.add_enabled(self.intro.reviewed, egui::Button::new(label).min_size(egui::vec2(180., 32.))).clicked() {
+                            let ep = self.intro.found.clone().unwrap();
+                            let (l, r) = (self.intro.left, self.intro.right);
+                            let name = format!("{}.{suffix}.mkv", self.intro.episode.file_stem().unwrap_or_default().to_string_lossy());
+                            if let Some(path) = rfd::FileDialog::new().set_file_name(name).set_directory(self.intro.episode.parent().unwrap()).add_filter("Matroska", &["mkv"]).save_file() {
+                                self.intro.saved = None;
+                                self.start("Saving MKV", move |job| intro::save(job, &ep, l, r, &path, mode).map(|n| Event::Edited(path, n)).map_err(|e| e.to_string()));
+                            }
+                        }
+                    }
+                });
+                if let Some(path) = &self.intro.saved {
+                    ui.label(path.display().to_string());
+                }
+            });
+        });
+        if let Some((job, _)) = &self.task {
+            let (stage, f) = job.progress.lock().unwrap().clone();
+            look::bar(ui, &stage, f);
+            if ui.button("Cancel task").clicked() {
+                job.cancel();
+            }
+        }
+        if !self.note.is_empty() {
+            ui.colored_label(if self.error { p.warn } else { p.ok }, &self.note);
+        }
+    }
+}
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Tab {
+    #[default]
+    Optimize,
+    Intro,
+    Season,
+}
+#[derive(Default)]
+struct SeasonPane {
+    paths: Vec<PathBuf>,
+    names: Vec<String>,
+    plan: Option<Arc<season::Plan>>,
+    choices: Vec<Selection>,
+    reviewed: bool,
+    preview: Option<(usize, tempfile::TempDir)>,
+    saved: Option<PathBuf>,
+}
+fn natural_key(path: &std::path::Path) -> String {
+    let mut key = String::new();
+    let mut digits = String::new();
+    for c in path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase()
+        .chars()
+        .chain(['\0'])
+    {
+        if c.is_ascii_digit() {
+            digits.push(c)
+        } else {
+            if !digits.is_empty() {
+                key.push_str(&format!("{:0>20}", digits.trim_start_matches('0')));
+                digits.clear();
+            }
+            key.push(c);
+        }
+    }
+    key
+}
+impl SeasonPane {
+    fn invalidate(&mut self) {
+        self.preview = None;
+        self.saved = None;
+        self.reviewed = false
+    }
+    fn reset(&mut self) {
+        self.plan = None;
+        self.choices.clear();
+        self.invalidate()
+    }
+    fn add(&mut self, mut files: Vec<PathBuf>) {
+        files.sort_by_key(|p| natural_key(p));
+        for path in files {
+            if self.paths.contains(&path) {
+                continue;
+            }
+            let label = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.names.push(label);
+            self.paths.push(path);
+        }
+        self.reset();
+    }
+    fn review(&mut self, plan: Arc<season::Plan>) {
+        self.choices = plan.initial();
+        self.plan = Some(plan);
+        self.invalidate()
+    }
+}
+impl Window {
+    fn season_panel(&mut self, ui: &mut egui::Ui) {
+        let p = look::pal(ui);
+        let busy = self.task.is_some();
+        let state = &mut self.season;
+        let mut scan = false;
+        let mut preview = None;
+        let mut save = false;
+        ui.label(look::heading("Season Movie", 23.).color(p.strong));
+        ui.label("Make one MKV with a chapter for each episode. The first episode keeps its intro. All originals stay in place.");
+        ui.add_space(10.);
+        ui.add_enabled_ui(!busy, |ui| {
+            Self::section(ui, "1. Choose episodes in playback order", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Add MKVs…").clicked() {
+                        if let Some(paths) = rfd::FileDialog::new().add_filter("Matroska", &["mkv"]).pick_files() {
+                            state.add(paths);
+                            self.note.clear();
+                        }
+                    }
+                    if ui.add_enabled(!state.paths.is_empty(), egui::Button::new("Clear list")).clicked() {
+                        *state = SeasonPane::default();
+                        self.note.clear();
+                    }
+                    ui.label(format!("{} episodes", state.paths.len()));
+                    scan = ui.add_enabled((2..=64).contains(&state.paths.len()), egui::Button::new("Check tracks & find intros").min_size(egui::vec2(205., 32.))).clicked();
+                });
+                ui.weak("Select 2–64 finished MKVs. Files are added in number order. Move the episode with the opening you want to the top before scanning.");
+            });
+            ui.add_space(10.);
+            let plan = state.plan.clone();
+            Self::section(ui, "2. Review chapter names and intro cuts", |ui| {
+                if state.paths.is_empty() {
+                    ui.weak("The episode list, chapter times and cut points will appear here.");
+                    return;
+                }
+                let timeline = plan.as_ref().and_then(|p| p.timeline(&state.choices).ok());
+                let mut change = None;
+                for i in 0..state.paths.len() {
+                    ui.push_id(i, |ui| {
+                        if i > 0 {
+                            ui.separator();
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("{:02}", i + 1));
+                            if ui.add_enabled(i > 0, egui::Button::new("↑")).on_hover_text("Move earlier").clicked() {
+                                change = Some((i, Some(i - 1)))
+                            }
+                            if ui.add_enabled(i + 1 < state.paths.len(), egui::Button::new("↓")).on_hover_text("Move later").clicked() {
+                                change = Some((i, Some(i + 1)))
+                            }
+                            if ui.small_button("Remove").on_hover_text("Remove from the list only").clicked() {
+                                change = Some((i, None))
+                            }
+                            if let Some((starts, _, _)) = &timeline {
+                                ui.monospace(optimizer::timecode(starts[i] / 1000));
+                            }
+                            if ui.add(egui::TextEdit::singleline(&mut state.names[i]).desired_width(320.).hint_text("Chapter name")).changed() {
+                                state.reviewed = false;
+                            }
+                            ui.weak(state.paths[i].file_name().unwrap_or_default().to_string_lossy()).on_hover_text(state.paths[i].display().to_string());
+                        });
+                        if let Some(plan) = &plan {
+                            if !plan.gaps[i].is_empty() {
+                                ui.colored_label(p.warn, format!("Missing from this episode • {}", plan.gaps[i]));
+                            }
+                            if i == 0 {
+                                ui.colored_label(p.ok, "Keep the complete episode and opening");
+                                return;
+                            }
+                            let ep = &plan.items[i];
+                            let old = state.choices[i - 1];
+                            let mut choice = old;
+                            ui.horizontal_wrapped(|ui| {
+                                match old {
+                                    Selection::Remove(l, r) => {
+                                        ui.label(format!(
+                                            "Remove {} – {}   ·   {:.1} s",
+                                            optimizer::timecode(ep.keys[l] / 1000),
+                                            optimizer::timecode(ep.keys[r] / 1000),
+                                            (ep.keys[r] - ep.keys[l]) as f64 / 1000.
+                                        ));
+                                        if ui.button("Create join preview").clicked() {
+                                            preview = Some((i, l, r))
+                                        }
+                                        if let Some((index, dir)) = &state.preview {
+                                            if i == *index && ui.button("Play preview").clicked() {
+                                                let file = dir.path().join("Join.mkv");
+                                                let app = if cfg!(windows) {
+                                                    "explorer.exe"
+                                                } else if cfg!(target_os = "macos") {
+                                                    "/usr/bin/open"
+                                                } else {
+                                                    "xdg-open"
+                                                };
+                                                match Command::new(app).arg(&file).spawn() {
+                                                    Ok(mut child) => {
+                                                        std::thread::spawn(move || {
+                                                            let _ = child.wait();
+                                                        });
+                                                    }
+                                                    Err(_) => self.note = format!("Open {}", file.display()),
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Selection::Unresolved => {
+                                        ui.colored_label(p.warn, "No reliable match. Choose a range or confirm there is no intro.");
+                                    }
+                                    Selection::NoIntro => {
+                                        ui.label("No intro • keep episode intact");
+                                    }
+                                }
+                                if !matches!(choice, Selection::Remove(..)) && ui.button("Set range").clicked() {
+                                    choice = Selection::Remove(0, 1)
+                                }
+                                if ui.small_button("No intro").clicked() {
+                                    choice = Selection::NoIntro
+                                }
+                                if let Some((l, r)) = ep.suggestion {
+                                    if ui.small_button("Use detected range").clicked() {
+                                        choice = Selection::Remove(l, r)
+                                    }
+                                }
+                            });
+                            if let Selection::Remove(mut l, mut r) = choice {
+                                ui.collapsing("Adjust cut by keyframe", |ui| {
+                                    ui.label(&ep.note);
+                                    IntroPane::point(ui, "Stop here", &mut l, 0..=r - 1, &ep.keys);
+                                    IntroPane::point(ui, "Resume here", &mut r, l + 1..=ep.keys.len() - 1, &ep.keys);
+                                });
+                                choice = Selection::Remove(l, r);
+                            }
+                            if old != choice {
+                                state.choices[i - 1] = choice;
+                                state.invalidate();
+                                self.note.clear();
+                            }
+                        } else if i == 0 {
+                            ui.weak("Opening retained");
+                        }
+                    });
+                }
+                if let Some((i, dest)) = change {
+                    if let Some(j) = dest {
+                        state.paths.swap(i, j);
+                        state.names.swap(i, j);
+                    } else {
+                        state.paths.remove(i);
+                        state.names.remove(i);
+                    }
+                    state.reset();
+                    self.note.clear();
+                    scan = false;
+                    preview = None;
+                }
+            });
+            ui.add_space(10.);
+            Self::section(ui, "3. Save the season", |ui| {
+                let Some(plan) = &state.plan else {
+                    ui.weak("Check tracks and intros before saving.");
+                    return;
+                };
+                let (starts, duration, saved) = match plan.timeline(&state.choices) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        ui.colored_label(p.warn, e.to_string());
+                        return;
+                    }
+                };
+                ui.strong(format!(
+                    "{} chapters   ·   {}   ·   About {} output   ·   Save about {}",
+                    starts.len(),
+                    optimizer::timecode(duration / 1000),
+                    optimizer::size(plan.total() - saved),
+                    optimizer::size(saved)
+                ));
+                ui.label("Video, audio and subtitles are copied without encoding. Uses the first cover and replaces existing chapters and container tags. TrueHD can have a brief gap at a cut.");
+                if plan.missing() {
+                    ui.colored_label(p.warn, "Missing audio or subtitle tracks will have gaps. Check the episode list above.");
+                }
+                ui.checkbox(&mut state.reviewed, "I checked the order, chapter names and cuts. Keep only the first opening.");
+                save = ui
+                    .add_enabled(state.reviewed && state.names.iter().all(|n| !n.trim().is_empty()), egui::Button::new("Save Season Movie…").min_size(egui::vec2(210., 34.)))
+                    .clicked();
+                if let Some(file) = &state.saved {
+                    ui.label(file.display().to_string());
+                }
+            });
+        });
+        if scan {
+            let paths = state.paths.clone();
+            state.reset();
+            self.start("Reading season", move |job| {
+                season::prepare(job, &paths)
+                    .map(|p| Event::Season(Arc::new(p)))
+                    .map_err(|e| e.to_string())
+            });
+        } else if let Some((i, l, r)) = preview {
+            let ep = state.plan.as_ref().unwrap().items[i].clone();
+            state.preview = None;
+            self.start("Creating join preview", move |job| {
+                let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+                intro::save(
+                    job,
+                    &ep,
+                    l,
+                    r,
+                    &dir.path().join("Join.mkv"),
+                    intro::Export::Preview,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(Event::SeasonJoin(i, dir))
+            });
+        } else if save {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_directory(state.paths[0].parent().unwrap())
+                .set_file_name("Season Movie.mkv")
+                .add_filter("Matroska", &["mkv"])
+                .save_file()
+            {
+                let plan = state.plan.clone().unwrap();
+                let choices = state.choices.clone();
+                let names = state.names.clone();
+                state.saved = None;
+                self.start("Preparing chapters", move |job| {
+                    season::save_movie(job, &plan, &choices, &names, &path)
+                        .map(|n| Event::Movie(path, n))
+                        .map_err(|e| e.to_string())
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod season_ui_tests {
+    use super::*;
+    #[test]
+    fn order_and_duplicates() {
+        let mut s = SeasonPane::default();
+        s.add(
+            [
+                "Episode 10.mkv",
+                "Episode 2.mkv",
+                "Episode 2.mkv",
+                "Episode 1.mkv",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+        );
+        assert_eq!(s.names, ["Episode 1", "Episode 2", "Episode 10"]);
     }
 }

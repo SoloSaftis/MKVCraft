@@ -1,6 +1,6 @@
 [package]
 name = "mkvcraft"
-version = "0.4.9"
+version = "0.4.11"
 edition = "2021"
 publish = false
 autoexamples = false
@@ -14,6 +14,7 @@ path = "src/main.rs"
 members = ["crates/drivecraft"]
 
 [dependencies]
+filmcraft-ac3 = "=0.9.0"
 drivecraft = { path = "crates/drivecraft", default-features = false }
 roxmltree = "0.21"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

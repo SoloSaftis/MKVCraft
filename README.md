@@ -236,3 +236,25 @@ Use `video_optimizer` with `{"operation":"inspect","source":"Movie.mkv"}` and po
 ```
 
 The output folder must be new. Poll `job_status` for stage progress, verified checks and relative output paths. To cancel, call `stop` with the returned `job_id`. For an automatic estimate, set `operation` to `estimate` and omit folder, start and seconds. For full conversion, use `encode` with a new folder and omit start and seconds. Quality options are `detail`, `balanced` and `smaller`. Existing files stay in place. Keep offline Personal builds private.
+
+### Intro removal preview
+
+Open **Video Optimizer → Intro removal** and choose two completed MKVCraft episodes from the same series. The first is the episode to edit. The second is only a reference. Select **Find shared intro**. When both episodes have similar chapter lengths, the detector checks for matching audio across the chapters and looks for keyframes close to both boundaries. To choose a range manually, load only the first file.
+
+MKVCraft compares up to ten minutes of audio in Rust using the first compatible Dolby Digital or Dolby Digital Plus track (48 kHz, continuous, one frame per block). It looks for roughly 19 seconds to three minutes of repeated audio, even after different recaps. A match can also be a recap, a logo or recurring music. If there is no match, the suggested controls start at the first two keyframes for manual editing.
+
+1. Adjust **Stop here** and **Resume here** by video keyframe. The selected interval will be removed. Savings are estimated using the average bitrate.
+2. Select **Create join preview**. Play the temporary MKV in your default player. Check speech, subtitles, music and picture at the transition. Adjusting either point clears approval.
+3. Confirm the range. Select **Save intro only** to keep a standalone copy of the credits. Select **Save episode without intro** for the edited episode. Use a new filename with enough free space for a second copy. Both input files stay in place. Opening titles and credits can differ between episodes even when the theme music matches.
+
+Matching, preview creation, cutting and verification run inside MKVCraft. The editor copies retained packets without encoding, rebuilds the seek index and adjusts simple chapters. It compares retained packet hashes and track metadata before saving. TrueHD waits for its next major sync, which can leave a short gap. Subtitles spanning the cut may display differently. Custom segment tags are omitted. Keep the source for archival use.
+
+This preview targets single-video, millisecond-scale MKVCraft files with ordinary SimpleBlocks. Laced blocks, BlockGroups, linked segments and nested or ordered chapters are unsupported. Files with no compatible Dolby Digital track can still use manual keyframe selection. Review each episode separately.
+
+### Season Movie
+
+Open **Video Optimizer → Season Movie**. Add 2–64 finished MKVCraft episodes. Check their order and edit the chapter names. The first episode stays complete, including its opening. **Check tracks & find intros** compares later episodes to the first using local audio fingerprints and chapter timing. Choose a range yourself if needed. **No intro** keeps that episode intact.
+
+Review the cuts by keyframe and use **Create join preview** to check the transition. Check the missing track warnings. Choose **Save Season Movie** and a new MKV filename with room for a full copy. Saving and verification can take a long time. Each stage reports progress and can be cancelled.
+
+The Rust writer copies compatible video, audio and subtitle packets without re-encoding and reads them back to check their hashes and timestamps. It creates one chapter per episode, keeps the first cover and replaces the original chapter lists and custom segment tags. Missing tracks have gaps. Tracks with identical settings are matched by occurrence, so review language and commentary order. TrueHD restarts can introduce a short gap. Subtitles spanning a cut may display differently. This feature uses the same input restrictions as Intro removal. A new episode must start at a video keyframe. Incompatible track layouts stop the export. Keep the original episodes.

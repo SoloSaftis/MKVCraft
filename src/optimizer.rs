@@ -29,14 +29,14 @@ impl Job {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if self.cancel.load(Ordering::Relaxed) {
             Err("Cancelled. No output published.".into())
         } else {
             Ok(())
         }
     }
-    fn status(&self, s: &str, f: f32) {
+    pub(crate) fn status(&self, s: &str, f: f32) {
         *self.progress.lock().unwrap() = (s.into(), f.clamp(0., 1.));
     }
     // Bound both pipe backlog and line length. Poll even when the encoder stops emitting progress.
