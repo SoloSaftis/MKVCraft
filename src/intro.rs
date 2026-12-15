@@ -394,11 +394,95 @@ fn matching(a: &[(u64, u32)], b: &[(u64, u32)], job: &Job) -> io::Result<Option<
     }
     Ok(Some((a[s].0 + 3000, a[e].0.saturating_sub(2872))))
 }
-fn scan(ep: &Episode, job: &Job, stage: &str) -> io::Result<(Vec<u64>, Audio)> {
+// Compare changes in encoded picture complexity in presentation order.
+// Six-frame sums soften the repeating I/P/B cadence. A rolling sum lets
+// the second sequence drift by individual frames after short edits.
+#[derive(Default)]
+struct Fingerprint {
+    codes: Vec<(u64, u32)>,
+    video: Vec<(u64, u32)>,
+}
+const STRIDE: usize = 6;
+const BINS: usize = 24;
+const BLOCK: usize = STRIDE * BINS;
+fn complexity(frames: &[(u64, u32)]) -> Vec<f64> {
+    frames
+        .windows(STRIDE)
+        .map(|w| w.iter().map(|p| p.1 as f64).sum::<f64>().max(1.).ln())
+        .collect()
+}
+fn pattern(v: &[f64]) -> Option<[f64; BINS]> {
+    let mut values = std::array::from_fn(|i| v[i * STRIDE]);
+    let mean = values.iter().sum::<f64>() / BINS as f64;
+    for x in &mut values {
+        *x -= mean;
+    }
+    let norm = values.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm < 0.5 {
+        return None;
+    }
+    for x in &mut values {
+        *x /= norm;
+    }
+    Some(values)
+}
+fn correlation(a: &[f64; BINS], b: &[f64; BINS]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+fn shared_video(a: &[(u64, u32)], b: &[(u64, u32)]) -> bool {
+    let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let blocks = a.len() / BLOCK;
+    if !(4..=100).contains(&blocks) || b.len() - a.len() > a.len() / 7 {
+        return false;
+    }
+    let (x, y) = (complexity(a), complexity(b));
+    let mut strong = 0;
+    let mut early = false;
+    let mut late = false;
+    let mut next = 0;
+    for k in 0..blocks {
+        let start = k * BLOCK;
+        let Some(query) = pattern(&x[start..]) else {
+            continue;
+        };
+        let center = start * b.len() / a.len();
+        let from = center.saturating_sub(BLOCK).max(next);
+        let until = (center + BLOCK).min(b.len() - BLOCK);
+        let mut best = (0., 0);
+        let mut scores = Vec::new();
+        for j in from..=until {
+            if let Some(target) = pattern(&y[j..]) {
+                let score = correlation(&query, &target);
+                scores.push((score, j));
+                if score > best.0 {
+                    best = (score, j)
+                }
+            }
+        }
+        // Repeated static or periodic patterns lack a distinct alignment.
+        if best.0 >= 0.82
+            && !scores
+                .iter()
+                .any(|&(s, j)| j.abs_diff(best.1) > 18 && s > best.0 - 0.045)
+        {
+            strong += 1;
+            early |= k * 4 < blocks;
+            late |= (k + 1) * 4 > blocks * 3;
+            next = best.1 + BLOCK / 2;
+        }
+    }
+    early && late && strong >= 4 && strong * 4 >= blocks
+}
+
+fn scan(ep: &Episode, job: &Job, stage: &str) -> io::Result<(Vec<u64>, Fingerprint)> {
     let mut audio = Audio::default();
+    let mut video = Vec::new();
     let mut keys = vec![];
     let mut supported = true;
     ep.walk(job, LIMIT.min(ep.duration), stage, |n, t, flags, data| {
+        if n == ep.video && t < LIMIT && video.len() < 80000 {
+            video.push((t, data.len() as u32));
+        }
         if n == ep.video && flags & 128 != 0 && t < ep.duration && t < LIMIT + 15000 {
             keys.push(t)
         }
@@ -415,9 +499,16 @@ fn scan(ep: &Episode, job: &Job, stage: &str) -> io::Result<(Vec<u64>, Audio)> {
     if keys.windows(2).any(|w| w[1] <= w[0]) || keys.len() < 2 {
         return Err(bad("No usable sequence of video keyframes."));
     }
-    Ok((keys, audio))
+    video.sort_unstable_by_key(|p| p.0);
+    Ok((
+        keys,
+        Fingerprint {
+            codes: audio.codes,
+            video,
+        },
+    ))
 }
-// Only extend an audio match when both episodes have a closely aligned chapter.
+// Only extend a fingerprint match when both episodes have a closely aligned chapter.
 // A repeated duration alone (for example two studio logos) is insufficient.
 fn chapters(ep: &Episode) -> io::Result<Vec<(u64, u64)>> {
     let mut spans = vec![];
@@ -501,26 +592,42 @@ fn shared_music(a: &[(u64, u32)], b: &[(u64, u32)]) -> bool {
 fn within(codes: &[(u64, u32)], start: u64, end: u64) -> &[(u64, u32)] {
     &codes[codes.partition_point(|p| p.0 < start)..codes.partition_point(|p| p.0 < end)]
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Evidence {
+    Music,
+    Video,
+    Both,
+}
 fn shared_chapter(
+    job: &Job,
     ep: &Episode,
     reference: &Episode,
-    a: &Audio,
-    b: &Audio,
-) -> io::Result<Option<(usize, usize)>> {
+    a: &Fingerprint,
+    b: &Fingerprint,
+) -> io::Result<Option<(usize, usize, Evidence)>> {
     let spans = chapters(reference)?;
     let mut found = None;
     for (start, end) in chapters(ep)? {
         let (Some(l), Some(r)) = (snap(&ep.keys, start), snap(&ep.keys, end)) else {
             continue;
         };
-        if spans.iter().any(|&(s, e)| {
-            (e - s).abs_diff(end - start) <= 8000
-                && shared_music(within(&a.codes, start, end), within(&b.codes, s, e))
-        }) {
+        for &(s, e) in &spans {
+            check(job)?;
+            if (e - s).abs_diff(end - start) > 8000 {
+                continue;
+            }
+            let music = shared_music(within(&a.codes, start, end), within(&b.codes, s, e));
+            let video = shared_video(within(&a.video, start, end), within(&b.video, s, e));
+            let evidence = match (music, video) {
+                (true, true) => Evidence::Both,
+                (true, false) => Evidence::Music,
+                (false, true) => Evidence::Video,
+                _ => continue,
+            };
             if found.is_some() {
                 return Ok(None);
             }
-            found = Some((l, r))
+            found = Some((l, r, evidence));
         }
     }
     Ok(found)
@@ -530,17 +637,25 @@ fn compare(
     job: &Job,
     ep: &mut Episode,
     reference: &Episode,
-    a: &Audio,
-    b: &Audio,
+    a: &Fingerprint,
+    b: &Fingerprint,
 ) -> io::Result<()> {
-    job.status("Comparing audio fingerprints", 0.5);
-    ep.note = if a.codes.is_empty() || b.codes.is_empty() {
-        "Automatic matching needs continuous 48 kHz Dolby Digital audio in both episodes. Set the range manually.".into()
-    } else if a.codes == b.codes {
-        "Both openings sound identical throughout. Choose another comparison or set the cut manually.".into()
-    } else if let Some(pair) = shared_chapter(ep, reference, a, b)? {
-        ep.suggestion = Some(pair);
-        "Matching music and chapter boundaries found. Preview the transition before saving.".into()
+    job.status("Comparing video patterns, chapter timing and music", 0.5);
+    ep.note = if (!a.codes.is_empty() && a.codes == b.codes)
+        || (!a.video.is_empty() && a.video == b.video)
+    {
+        "Both opening scans are identical. Compare a different episode or set the range manually."
+            .into()
+    } else if let Some((l, r, signal)) = shared_chapter(job, ep, reference, a, b)? {
+        ep.suggestion = Some((l, r));
+        let why = match signal {
+            Evidence::Both => "Video and music match",
+            Evidence::Music => "Music matches",
+            Evidence::Video => "Video patterns match without a confirmed music match",
+        };
+        format!("{why} across a shared chapter. Preview the join before saving.")
+    } else if a.codes.is_empty() || b.codes.is_empty() {
+        "No matching video chapter. Continuous 48 kHz Dolby Digital audio was unavailable for comparison.".into()
     } else if let Some((start, end)) = matching(&a.codes, &b.codes, job)? {
         let left = ep.keys.iter().position(|&t| t >= start);
         let right = ep.keys.iter().rposition(|&t| t <= end);
@@ -557,7 +672,7 @@ fn compare(
 }
 pub fn detect(job: &Job, path: &Path, other: Option<&Path>) -> io::Result<Episode> {
     let mut ep = Episode::open(path, job)?;
-    let (keys, a) = scan(&ep, job, "Reading episode audio and keyframes")?;
+    let (keys, a) = scan(&ep, job, "Reading episode video and audio")?;
     ep.keys = keys;
     ep.note = "Choose the cut points manually or compare another episode.".into();
     if let Some(other) = other {
@@ -988,6 +1103,32 @@ pub fn save_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn video_recognizes_edits_but_rejects_unrelated_or_periodic_frames() {
+        let generate = |mut seed: u32| -> Vec<_> {
+            (0..1800)
+                .map(|i| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (i * 42, 1000 + (seed >> 14))
+                })
+                .collect()
+        };
+        let source = generate(5);
+        let other = generate(77);
+        let mut edited = source.clone();
+        edited.splice(600..900, other[..363].iter().copied());
+        for (i, entry) in edited.iter_mut().enumerate() {
+            *entry = (i as u64 * 42, entry.1 * 2);
+        }
+        assert!(shared_video(&source, &edited));
+        assert!(!shared_video(&source, &other));
+        let periodic: Vec<_> = (0..1800)
+            .map(|i| (i * 42, if i % 24 == 0 { 400000 } else { 1000 }))
+            .collect();
+        assert!(!shared_video(&periodic, &periodic));
+        assert!(!shared_video(&[(0, 1500); 800], &[(0, 1500); 800]));
+        assert!(!shared_video(&source[..360], &edited[..360]));
+    }
     #[test]
     fn silence_and_steady_signals_do_not_match() {
         for x in [0, 0x8ff1aaff] {

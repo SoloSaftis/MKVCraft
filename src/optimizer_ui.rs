@@ -992,7 +992,7 @@ impl Window {
                     self.intro.reset();
                     self.note.clear()
                 }
-                ui.label("Automatic detection compares the first 10 minutes of Dolby Digital audio. Different recap lengths are OK.");
+                ui.label("Compares video patterns, chapter boundaries and Dolby Digital audio in the first 10 minutes. Preview the suggested cut.");
                 ui.weak("Choose only the first episode to set times manually. Use completed MKVCraft backups with a single video track.");
                 let reference = (!self.intro.other.as_os_str().is_empty()).then(|| self.intro.other.clone());
                 if ui
@@ -1246,7 +1246,7 @@ impl Window {
                         });
                         if let Some(plan) = &plan {
                             if !plan.gaps[i].is_empty() {
-                                ui.colored_label(p.warn, format!("Missing from this episode • {}", plan.gaps[i]));
+                                ui.colored_label(p.warn, format!("Track gap only · {} is absent here. Deselect it in Audio & subtitles to omit it from the season.", plan.gaps[i]));
                             }
                             if i == 0 {
                                 ui.colored_label(p.ok, "Keep the complete episode and opening");
@@ -1254,6 +1254,9 @@ impl Window {
                             }
                             let ep = &plan.items[i];
                             let old = state.choices[i - 1];
+                            if matches!(old,Selection::Unresolved) || matches!(old,Selection::Remove(l,r) if ep.suggestion==Some((l,r))) {
+                                ui.weak(&ep.note);
+                            }
                             let mut choice = old;
                             ui.horizontal_wrapped(|ui| {
                                 match old {
@@ -1289,7 +1292,7 @@ impl Window {
                                         }
                                     }
                                     Selection::Unresolved => {
-                                        ui.colored_label(p.warn, "No reliable match. Choose a range or confirm there is no intro.");
+                                        ui.colored_label(p.warn, "No confirmed opening. Set a range or choose No intro to keep this episode intact.");
                                     }
                                     Selection::NoIntro => {
                                         ui.label("No intro • keep episode intact");
@@ -1309,7 +1312,6 @@ impl Window {
                             });
                             if let Selection::Remove(mut l, mut r) = choice {
                                 ui.collapsing("Adjust cut by keyframe", |ui| {
-                                    ui.label(&ep.note);
                                     IntroPane::point(ui, "Stop here", &mut l, 0..=r - 1, &ep.keys);
                                     IntroPane::point(ui, "Resume here", &mut r, l + 1..=ep.keys.len() - 1, &ep.keys);
                                 });

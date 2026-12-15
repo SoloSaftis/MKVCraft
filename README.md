@@ -249,7 +249,7 @@ MKVCraft compares up to ten minutes of audio in Rust using the first compatible 
 
 Matching, preview creation, cutting and verification run inside MKVCraft. The editor copies retained packets without encoding, rebuilds the seek index and adjusts simple chapters. It compares retained packet hashes and track metadata before saving. TrueHD waits for its next major sync, which can leave a short gap. Subtitles spanning the cut may display differently. Custom segment tags are omitted. Keep the source for archival use.
 
-This preview targets single-video, millisecond-scale MKVCraft files with ordinary SimpleBlocks. Laced blocks, BlockGroups, linked segments and nested or ordered chapters are unsupported. Files with no compatible Dolby Digital track can still use manual keyframe selection. Review each episode separately.
+This preview targets single-video, millisecond-scale MKVCraft files with ordinary SimpleBlocks. Laced blocks, BlockGroups, linked segments and nested or ordered chapters are unsupported. Without compatible Dolby Digital audio, use video chapter matching or choose keyframes manually. Review each episode separately.
 
 ### Audio & subtitles
 
@@ -259,7 +259,9 @@ Open **Audio & subtitles** after opening an MKV in Video Optimization, checking 
 
 ### Season Movie
 
-Open **Video Optimizer → Season Movie**. Add 2–64 finished MKVCraft episodes. Check their order and edit the chapter names. The first episode stays complete, including its opening. **Check tracks & find intros** compares later episodes to the first using local audio fingerprints and chapter timing. Choose a range yourself if needed. **No intro** keeps that episode intact.
+In Season Movie and Intro Removal, MKVCraft also compares changes in compressed frame sizes across similarly timed chapters in the first ten minutes. This Rust check runs locally without decoding pictures. It can recognize short edits even when audio differs or is missing. It needs several distinctive matching sections near both ends of a chapter. Re-encoding can change the pattern. Preview each suggested join. A missing track warning concerns only the listed soundtrack or subtitles and is separate from intro detection.
+
+Open **Video Optimizer → Season Movie**. Add 2–64 finished MKVCraft episodes. Check their order and edit the chapter names. The first episode stays complete, including its opening. **Check tracks & find intros** compares later episodes to the first using video patterns, audio fingerprints and chapter timing. Choose a range yourself if needed. **No intro** keeps that episode intact.
 
 Review the cuts by keyframe and use **Create join preview** to check the transition. Check the missing track warnings. Choose **Save Season Movie** and a new MKV filename with room for a full copy. Saving and verification can take a long time. Each stage reports progress and can be cancelled.
 
