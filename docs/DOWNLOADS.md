@@ -4,12 +4,11 @@
 
 ## Choose one application package
 
-Open [v0.4.8 for Linux and Windows portable](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.8). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
+Open [v0.4.17 for Linux, Windows and Apple Silicon](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.17). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
 
 | Computer | Package | How to start |
 | --- | --- | --- |
-| Windows x64, one account | CurrentUser MSI | Run the installer and launch MKVCraft from Start. |
-| Windows x64, shared PC | AllUsers MSI | Install with administrator approval. Run as a regular user. |
+| macOS 14+ on Apple Silicon | Preview ZIP | Extract the ad hoc signed app. Physical drive testing is pending. |
 | Windows x64, portable | Portable ZIP | Extract into a new folder and open MKVCraft.exe. Preferences use your profile. |
 | Debian or Ubuntu x86-64 | amd64.deb | Use apt with the local package. |
 | Fedora or compatible x86-64 | x86_64.rpm | Use dnf with the local package. |
@@ -24,7 +23,7 @@ The packages are unsigned. Check the GitHub owner and release tag first. Compare
 **Windows PowerShell** in your download directory, substituting the downloaded filename
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-Public-0.4.8-Windows-x64-Portable.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-Public-0.4.17-Windows-x64-Portable.zip
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
