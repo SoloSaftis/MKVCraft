@@ -1,12 +1,15 @@
 //! The jobs that run in the background: looking into stream files, saving titles as MKV
 //! files, and copying a whole disc to a folder.
 
+#[path = "dovi.rs"]
+pub(crate) mod dovi;
 use crate::bd::{self, Disc, PlayItem, Title, Track};
 use crate::bits::{Fnv64, WordHash};
 use crate::codecs::{make_framer, Codec, Frame, Framer, Kind, TrackInit};
 use crate::mkv::{self, MkvTrack, MkvWriter};
 use crate::ts::{Demux, DemuxStats, Pes};
 use crate::vfs::DiscFs;
+use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::fs;
@@ -145,9 +148,21 @@ pub fn probe_streams(
     wanted: &[(u16, Codec)],
     limit: u64,
 ) -> HashMap<u16, TrackInit> {
+    probe_with_companions(fs, path, wanted, limit).0
+}
+
+// On Blu-ray, one TrueHD PID may carry both lossless access units and a
+// separate AC-3 compatibility mix. Keep the PID selection as a single choice.
+fn probe_with_companions(
+    fs: &dyn DiscFs,
+    path: &str,
+    wanted: &[(u16, Codec)],
+    limit: u64,
+) -> (HashMap<u16, TrackInit>, HashMap<u16, TrackInit>) {
+    let mut companions = HashMap::new();
     let mut found = HashMap::new();
     let Ok(mut f) = fs.open(path) else {
-        return found;
+        return (found, companions);
     };
     let mut framers: HashMap<u16, Box<dyn Framer>> = HashMap::new();
     for &(pid, codec) in wanted {
@@ -156,8 +171,13 @@ pub fn probe_streams(
         }
     }
     if framers.is_empty() {
-        return found;
+        return (found, companions);
     }
+    let mut cores: HashMap<_, _> = wanted
+        .iter()
+        .filter(|(_, c)| *c == Codec::TrueHd)
+        .map(|(pid, _)| (*pid, make_framer(Codec::Ac3).unwrap()))
+        .collect();
     let mut demux = Demux::new(Some(framers.keys().copied().collect()));
     let mut buf = vec![0u8; PROBE_STEP];
     let mut pes = Vec::new();
@@ -177,6 +197,20 @@ pub fn probe_streams(
         read += n as u64;
         demux.feed(&buf[..n], &mut pes);
         for p in pes.drain(..) {
+            if p.ext_id == Some(0x76) {
+                if let Some(fr) = cores.get_mut(&p.pid) {
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        companions.entry(p.pid)
+                    {
+                        fr.push(&p, &mut frames);
+                        frames.clear();
+                        if let Some(info) = fr.init() {
+                            entry.insert(info);
+                        }
+                    }
+                    continue;
+                }
+            }
             if settled.contains(&p.pid) {
                 continue;
             }
@@ -191,7 +225,9 @@ pub fn probe_streams(
             }
         }
         // Stop as soon as every picture and sound stream has shown itself.
-        if framers.keys().all(|pid| settled.contains(pid)) {
+        if framers.keys().all(|pid| settled.contains(pid))
+            && (cores.len() == companions.len() || read >= 16 << 20)
+        {
             break;
         }
     }
@@ -200,7 +236,7 @@ pub fn probe_streams(
             found.insert(*pid, init);
         }
     }
-    found
+    (found, companions)
 }
 
 struct Queued {
@@ -254,6 +290,8 @@ pub struct TitleReport {
 }
 
 struct OutTrack {
+    companion: bool,
+    video_hash: Option<Sha256>,
     pid: u16,
     kind: Kind,
     number: u64,
@@ -330,7 +368,7 @@ pub fn save_title(
             "The video on this disc is locked (copy-protected), so it cannot be saved.".into(),
         );
     }
-    let wanted: Vec<&Track> = title
+    let mut wanted: Vec<&Track> = title
         .tracks
         .iter()
         .filter(|t| t.selected && t.codec.can_save())
@@ -338,11 +376,34 @@ pub fn save_title(
     if wanted.is_empty() {
         return Err("No track is ticked for this title.".into());
     }
+    let mut dv = None;
+    if let Some(t) = wanted
+        .iter()
+        .find(|t| t.codec == Codec::Hevc && t.pid == dovi::BASE)
+        .or_else(|| wanted.iter().find(|t| t.codec == Codec::Hevc))
+    {
+        dv = dovi::probe(fs, &first.path, t)?;
+        if dv.is_none()
+            && title
+                .tracks
+                .iter()
+                .any(|t| t.pid == dovi::EL && t.codec == Codec::Hevc)
+        {
+            return Err("The playlist lists an enhancement layer but it could not be read. No file was saved.".into());
+        }
+        if dv.is_some() {
+            log("Dolby Vision Profile 7 detected. Copying the original video, enhancement layer and dynamic metadata together.".into());
+            wanted.retain(|t| t.pid != dovi::EL);
+        } else {
+            log("No separate Dolby Vision enhancement layer detected in the opening HEVC sample. Checking for unexpected layers while copying.".into());
+        }
+    }
     let mut report = TitleReport::default();
 
     // Learn what each stream is before the file header is written.
     let pairs: Vec<(u16, Codec)> = wanted.iter().map(|t| (t.pid, t.codec)).collect();
-    let mut inits = probe_streams(fs, &first.path, &pairs, PROBE_LIMIT_SAVE);
+    let (mut inits, mut companions) =
+        probe_with_companions(fs, &first.path, &pairs, PROBE_LIMIT_SAVE);
     let mut tracks: Vec<OutTrack> = Vec::new();
     let mut mkv_tracks: Vec<MkvTrack> = Vec::new();
     let (mut seen_audio, mut seen_sub) = (false, false);
@@ -378,7 +439,10 @@ pub fn save_title(
             (Kind::Audio, Some(a)) => channel_text(a.channels),
             _ => String::new(),
         };
+        let dovi = if t.pid == dovi::BASE { dv.take() } else { None };
+        let video_hash = dovi.as_ref().map(|_| Sha256::new());
         mkv_tracks.push(MkvTrack {
+            dovi,
             number,
             kind: t.kind,
             init,
@@ -389,6 +453,8 @@ pub fn save_title(
             default_duration_ns,
         });
         tracks.push(OutTrack {
+            companion: false,
+            video_hash,
             pid: t.pid,
             kind: t.kind,
             number,
@@ -396,6 +462,41 @@ pub fn save_title(
             end: i64::MIN,
             report: TrackReport::default(),
         });
+        if let Some(init) = companions.remove(&t.pid) {
+            let number = number + 1;
+            let layout = init
+                .audio
+                .as_ref()
+                .map_or(String::new(), |a| channel_text(a.channels));
+            log(format!(
+                "Keeping the embedded Dolby Digital fallback with {}.",
+                track_label(t)
+            ));
+            mkv_tracks.push(MkvTrack {
+                number,
+                kind: Kind::Audio,
+                init,
+                lang: t.lang.clone(),
+                name: format!("{layout} · TrueHD fallback"),
+                default: false,
+                forced: false,
+                dovi: None,
+                default_duration_ns: None,
+            });
+            tracks.push(OutTrack {
+                companion: true,
+                video_hash: None,
+                pid: t.pid,
+                kind: Kind::Audio,
+                number,
+                started: true,
+                end: i64::MIN,
+                report: TrackReport::default(),
+            });
+        }
+    }
+    if dv.is_some() {
+        return Err("Missing Dolby Vision base layer.".into());
     }
     if wanted.iter().any(|t| t.kind == Kind::Video) && !tracks.iter().any(|t| t.kind == Kind::Video)
     {
@@ -455,10 +556,35 @@ pub fn save_title(
     {
         return Err("No video or sound could be read for this title, so nothing was saved.".into());
     }
+    if tracks
+        .iter()
+        .any(|t| t.companion && (t.report.frames == 0 || t.report.skipped_bytes > 0))
+    {
+        return Err(
+            "Could not preserve the embedded Dolby Digital fallback. No file was saved.".into(),
+        );
+    }
+    if mkv_tracks.iter().any(|t| t.dovi.is_some()) && report.missing_ticks != 0 {
+        return Err("The Dolby Vision playlist ended early. No file was saved.".into());
+    }
+    let digest = tracks.iter_mut().find_map(|t| {
+        t.video_hash
+            .take()
+            .map(|h| (t.number, <[u8; 32]>::from(h.finalize())))
+    });
     report.tracks = tracks.into_iter().map(|t| t.report).collect();
 
+    if digest.is_some() {
+        log(
+            "Checking the saved Dolby Vision track and video packets against the paired source."
+                .into(),
+        );
+    }
     // Read the finished file back before trusting it.
-    let check = file.reopen().and_then(mkv::verify);
+    let check = file.reopen().and_then(|file| match digest {
+        Some((number, hash)) => mkv::verify_video(file, Some((&mkv_tracks, number, hash, cancel))),
+        None => mkv::verify(file),
+    });
     match check {
         Ok(found) if found == report.summary => {}
         Ok(found) => {
@@ -474,6 +600,9 @@ pub fn save_title(
         return Err("Stopped.".into());
     }
     finish_output(file, out_path, &opts.replace)?;
+    if digest.is_some() {
+        log("Dolby Vision Profile 7 verified. Both layers and the RPU metadata passed the video read-back check.".into())
+    }
     Ok(report)
 }
 
@@ -491,6 +620,38 @@ fn finish_output(
     result
         .map(|_| ())
         .map_err(|e| format!("Cannot save {}: {}", path.display(), e.error))
+}
+
+// Playlist timestamps are quantized to 45 kHz. Resolve nearby random access
+// pictures on the actual frame grid, without merging neighbouring chapters.
+fn align_key(
+    marks: &[(u64, String)],
+    aligned: &mut [(u64, String)],
+    ticks: i64,
+    (num, den): (u32, u32),
+) {
+    let scale = 1_000_000_000u128 * den as u128;
+    let frame = |ns: u64| (ns as u128 * num as u128 + scale / 2) / scale;
+    let key = frame((ticks as u128 * 1_000_000_000 / 90_000) as u64);
+    let i = marks.partition_point(|m| frame(m.0) < key);
+    if i == 0 || i == marks.len() || aligned[i] != marks[i] {
+        return;
+    }
+    let gap = frame(marks[i].0) - key;
+    if gap <= 8 && gap * scale <= 350_000_000 * num as u128 && key > frame(marks[i - 1].0) {
+        aligned[i].0 = (key * scale / num as u128) as u64;
+    }
+}
+
+// Only continuous, delayed audio can run beyond the last picture. Hold it
+// until EOF proves that the playlist did not cut into a longer video.
+fn delayed_audio(rel: i64, limit: i64, delay: i64, expected: i64, duration: i64) -> bool {
+    (1..=270_000).contains(&delay)
+        && duration > 0
+        && expected != i64::MIN
+        && rel >= limit
+        && rel < limit + delay
+        && rel.abs_diff(expected) <= duration as u64 / 2
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -522,10 +683,29 @@ fn write_title<W: Write + Seek>(
 
     let mut writer = MkvWriter::new(out, &title.name, APP_NAME, uid, mkv_tracks, chapters, cover)
         .map_err(|e| format!("Cannot write the file: {e}"))?;
-    let pids: Vec<u16> = tracks.iter().map(|t| t.pid).collect();
+    let mut pids: Vec<u16> = tracks
+        .iter()
+        .filter(|t| !t.companion)
+        .map(|t| t.pid)
+        .collect();
+    let paired = mkv_tracks.iter().position(|t| t.dovi.is_some());
+    let hevc = mkv_tracks
+        .iter()
+        .position(|t| t.init.codec_id == "V_MPEGH/ISO/HEVC");
+    let mut aligned = chapters.to_vec();
+    let rate = hevc
+        .and_then(|i| title.tracks.iter().find(|t| t.pid == tracks[i].pid))
+        .and_then(|t| bd::video_rate(t.rate));
+    if hevc.is_some() && !pids.contains(&dovi::EL) {
+        pids.push(dovi::EL)
+    }
     let codecs: HashMap<u16, Codec> = title.tracks.iter().map(|t| (t.pid, t.codec)).collect();
-    let index_of: HashMap<u16, usize> =
-        tracks.iter().enumerate().map(|(i, t)| (t.pid, i)).collect();
+    let index_of: HashMap<u16, usize> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.companion)
+        .map(|(i, t)| (t.pid, i))
+        .collect();
     let total_bytes: u64 = title.items.iter().map(|i| i.size).sum::<u64>().max(1);
     let mut done_bytes = 0u64;
     let mut heap: BinaryHeap<Queued> = BinaryHeap::new();
@@ -559,6 +739,23 @@ fn write_title<W: Write + Seek>(
                 framers.insert(*pid, fr);
             }
         }
+        let mut cores: HashMap<_, _> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.companion)
+            .map(|(i, t)| (t.pid, (i, make_framer(Codec::Ac3).unwrap())))
+            .collect();
+        let mut join = dovi::Pairer::default();
+        let mut layer = crate::codecs::HevcFramer::dual_layer();
+        if paired.is_some() {
+            framers.insert(
+                dovi::BASE,
+                Box::new(crate::codecs::HevcFramer::dual_layer()),
+            );
+            framers.remove(&dovi::EL);
+        }
+        let mut last_video_sort = i64::MIN;
+        let mut paired_pictures = 0u64;
         // Where this part starts in the stream file's own clock, and how long it runs.
         let (base, length) = match (in_time, out_time) {
             (Some(i), Some(o)) => (*i as i64 * 2, Some((*o as i64 - *i as i64).max(0) * 2)),
@@ -569,6 +766,11 @@ fn write_title<W: Write + Seek>(
         };
         let mut pos = 0u64;
         let mut past_end = false;
+        let mut may_extend =
+            item_no + 1 == title.items.len() && tracks.iter().any(|t| t.kind == Kind::Video);
+        let mut delays = vec![None; tracks.len()];
+        let mut tail = Vec::new();
+        let mut tail_bytes = 0;
         let mut part_max = 0i64;
         loop {
             if cancel.load(AtomicOrdering::Relaxed) {
@@ -589,10 +791,34 @@ fn write_title<W: Write + Seek>(
                 demux.flush(&mut pes);
             }
             let mut batches: Vec<(usize, Vec<Frame>)> = Vec::new();
+            let mut enhancement = Vec::new();
+            if hevc.is_some()
+                && demux.streams.iter().any(|s| {
+                    (s.pid == dovi::EL || s.dovi.is_some())
+                        && (paired.is_none() || s.pid != dovi::EL)
+                })
+            {
+                return Err("Unexpected Dolby Vision stream. No file was saved.".into());
+            }
             for p in pes.drain(..) {
+                if p.pid == dovi::EL && hevc.is_some() {
+                    if paired.is_none() {
+                        return Err("Unexpected enhancement layer. No file was saved.".into());
+                    }
+                    layer.push(&p, &mut enhancement);
+                    continue;
+                }
                 let Some(&ti) = index_of.get(&p.pid) else {
                     continue;
                 };
+                if p.ext_id == Some(0x76) && codecs.get(&p.pid) == Some(&Codec::TrueHd) {
+                    let (index,fr)=cores.get_mut(&p.pid).ok_or("A Dolby Digital fallback appeared after the track scan. No file was saved.")?;
+                    fr.push(&p, &mut frames);
+                    if !frames.is_empty() {
+                        batches.push((*index, std::mem::take(&mut frames)))
+                    }
+                    continue;
+                }
                 if let Some(fr) = framers.get_mut(&p.pid) {
                     fr.push(&p, &mut frames);
                     if !frames.is_empty() {
@@ -601,6 +827,12 @@ fn write_title<W: Write + Seek>(
                 }
             }
             if eof {
+                for (index, fr) in cores.values_mut() {
+                    fr.flush(&mut frames);
+                    if !frames.is_empty() {
+                        batches.push((*index, std::mem::take(&mut frames)))
+                    }
+                }
                 for (pid, fr) in framers.iter_mut() {
                     fr.flush(&mut frames);
                     if !frames.is_empty() {
@@ -608,9 +840,34 @@ fn write_title<W: Write + Seek>(
                     }
                 }
             }
+            if let Some(video) = paired {
+                if eof {
+                    layer.flush(&mut enhancement)
+                }
+                let mut merged = Vec::new();
+                for (ti, batch) in &mut batches {
+                    if *ti == video {
+                        for frame in batch.drain(..) {
+                            if let Some(frame) = join.push(false, frame)? {
+                                merged.push(frame)
+                            }
+                        }
+                    }
+                }
+                for frame in enhancement {
+                    if let Some(frame) = join.push(true, frame)? {
+                        merged.push(frame)
+                    }
+                }
+                paired_pictures += merged.len() as u64;
+                batches.push((video, merged));
+            }
             for (ti, batch) in batches {
                 let t = &mut tracks[ti];
                 for fr in batch {
+                    if paired.is_none() && Some(ti) == hevc {
+                        dovi::check_base(&fr)?
+                    }
                     let rel = stamp_diff(fr.pts, base);
                     // Where two parts of a title meet, the sound of the next part may begin a
                     // little before that part's start time. Those frames carry on from where
@@ -620,6 +877,39 @@ fn write_title<W: Write + Seek>(
                         && (-JOIN_LEAD..0).contains(&rel)
                         && t.end != i64::MIN
                         && offset + rel + fr.duration / 2 >= t.end;
+                    let delay = *delays[ti].get_or_insert(rel);
+                    if let Some(limit) = length.filter(|&l| rel >= l) {
+                        if t.kind == Kind::Video {
+                            may_extend = false;
+                        }
+                        if may_extend
+                            && t.kind == Kind::Audio
+                            && delayed_audio(
+                                rel,
+                                limit,
+                                delay,
+                                t.end.saturating_sub(offset),
+                                fr.duration,
+                            )
+                        {
+                            tail_bytes += fr.data.len();
+                            if tail_bytes > 32 * 1024 * 1024 || tail.len() >= 131072 {
+                                return Err("Excessive trailing audio.".into());
+                            }
+                            seq += 1;
+                            t.end = offset + rel + fr.duration;
+                            tail.push(Queued {
+                                sort: offset + rel,
+                                seq,
+                                track: ti,
+                                time: offset + rel,
+                                duration: fr.duration,
+                                key: fr.key,
+                                data: fr.data,
+                            });
+                            continue;
+                        }
+                    }
                     if (rel < 0 && !joins) || length.map(|l| rel >= l).unwrap_or(false) {
                         t.report.trimmed += 1;
                         if t.kind == Kind::Video
@@ -650,11 +940,25 @@ fn write_title<W: Write + Seek>(
                         t.end = time + fr.duration;
                     }
                     part_max = part_max.max(rel + fr.duration);
-                    let sort = if t.kind == Kind::Video {
+                    let mut sort = if t.kind == Kind::Video {
                         offset + stamp_diff(fr.dts, base)
                     } else {
                         time
                     };
+                    if hevc == Some(ti) {
+                        if let Some(rate) = rate.filter(|_| fr.key && length.is_some()) {
+                            // Never align a chapter from the next play item into this one.
+                            let end_ns = ((offset + length.unwrap_or_default()) as u128
+                                * 1_000_000_000
+                                / 90_000) as u64;
+                            let count = chapters.partition_point(|m| m.0 < end_ns);
+                            align_key(&chapters[..count], &mut aligned[..count], time, rate);
+                        }
+                        // A PES can have PTS but no DTS. Do not shuffle B pictures
+                        // into display order when interleaving with other tracks.
+                        sort = sort.max(last_video_sort);
+                        last_video_sort = sort;
+                    }
                     newest = newest.max(sort);
                     heap_bytes += fr.data.len();
                     seq += 1;
@@ -679,13 +983,34 @@ fn write_title<W: Write + Seek>(
             }
             progress(((done_bytes + pos.min(*size)) as f64 / total_bytes as f64) as f32);
             if eof || past_end {
+                if eof && may_extend {
+                    heap.extend(tail)
+                } else {
+                    for q in tail {
+                        tracks[q.track].report.trimmed += 1;
+                    }
+                }
                 break;
             }
+        }
+        for (index, fr) in cores.values() {
+            tracks[*index].report.skipped_bytes += fr.skipped_bytes()
         }
         for (pid, fr) in &framers {
             tracks[index_of[pid]].report.skipped_bytes += fr.skipped_bytes();
         }
         let s = &demux.stats;
+        if paired.is_some() {
+            join.finish(base, length)?;
+            if paired_pictures == 0 {
+                return Err("A playlist part has no paired Dolby Vision pictures.".into());
+            }
+            if s.continuity_errors + s.transport_errors + s.sync_losses + s.scrambled != 0 {
+                return Err(
+                    "Damaged transport stream. Cannot verify both Dolby Vision layers.".into(),
+                );
+            }
+        }
         report.stats.packets += s.packets;
         report.stats.continuity_errors += s.continuity_errors;
         report.stats.transport_errors += s.transport_errors;
@@ -715,6 +1040,9 @@ fn write_title<W: Write + Seek>(
     while let Some(q) = heap.pop() {
         write_one(&mut writer, tracks, q, &heap)?;
     }
+    writer
+        .align_chapters(chapters, &aligned)
+        .map_err(|e| format!("Cannot finalize chapters: {e}"))?;
     let (mut w, summary) = writer
         .finish()
         .map_err(|e| format!("Cannot finish the file: {e}"))?;
@@ -745,6 +1073,10 @@ fn write_one<W: Write + Seek>(
     pending: &BinaryHeap<Queued>,
 ) -> Result<(), String> {
     let t = &mut tracks[q.track];
+    if let Some(hash) = &mut t.video_hash {
+        hash.update((q.data.len() as u64).to_be_bytes());
+        hash.update(&q.data);
+    }
     t.report.frames += 1;
     t.report.bytes += q.data.len() as u64;
     let duration = if t.kind == Kind::Subtitle {
@@ -1311,6 +1643,124 @@ mod tests {
     use super::*;
 
     #[test]
+    fn truehd_and_embedded_ac3_are_separate_lossless_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = 0x1100;
+        let mut cc = 0;
+        let mut source = Vec::new();
+        let mut major = vec![0x11; 40];
+        major[..12].copy_from_slice(&[0, 20, 0, 0, 0xf8, 0x72, 0x6f, 0xba, 0, 7, 0x80, 0]);
+        let mut core = vec![0x22; 768];
+        core[..7].copy_from_slice(&[0x0b, 0x77, 0, 0, 0x14, 0x40, 0xe1]);
+        for i in 0..8 {
+            for (id, data) in [(0x76, &core), (0x72, &major)] {
+                let mut payload = vec![1, 0x81, id];
+                payload.extend(data);
+                let mut packets =
+                    crate::ts::tests::packetize(pid, i * 2880, 0xfd, &payload, &mut cc, true);
+                let off = packets
+                    .windows(4)
+                    .position(|v| v == [0, 0, 1, 0xfd])
+                    .unwrap();
+                packets[off + 7] |= 1;
+                packets[off + 8] += 3;
+                source.extend(packets);
+            }
+        }
+        let size = source.len() as u64;
+        fs::write(dir.path().join("audio.m2ts"), source).unwrap();
+        let disc = Disc {
+            menu_titles: Vec::new(),
+            embedded_title: false,
+            cover: None,
+            fs: std::sync::Arc::new(crate::vfs::OsFs::new(dir.path(), String::new())),
+            kind: bd::DiscKind::Files,
+            label: String::new(),
+            protection: bd::Protection::default(),
+            titles: vec![],
+            skipped: vec![],
+        };
+        let title = Title {
+            index: 0,
+            source: "a.mpls".into(),
+            items: vec![PlayItem {
+                path: "audio.m2ts".into(),
+                in_time: Some(0),
+                out_time: Some(11520),
+                size,
+            }],
+            duration: 11520,
+            chapters: vec![],
+            size,
+            tracks: vec![Track {
+                pid,
+                codec: Codec::TrueHd,
+                kind: Kind::Audio,
+                lang: "eng".into(),
+                format: 0,
+                rate: 0,
+                selected: true,
+                weight: 0,
+                detail: None,
+            }],
+            selected: true,
+            name: "Audio".into(),
+            file_name: "Audio.mkv".into(),
+            menu_episode: None,
+            angles: 1,
+        };
+        let out = dir.path().join("Audio.mkv");
+        let report = save_title(
+            &disc,
+            &title,
+            &out,
+            &RipOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.tracks.len(), 2);
+        let bytes = fs::read(out).unwrap();
+        for (track, frame) in report.tracks.iter().zip([major, core]) {
+            assert_eq!(track.frames, 8);
+            assert_eq!(
+                bytes.windows(frame.len()).filter(|b| *b == frame).count(),
+                8
+            );
+        }
+    }
+
+    #[test]
+    fn chapter_alignment_is_bounded_and_keeps_distinct_marks() {
+        let marks = vec![
+            (0, String::new()),
+            (1_000_000_000, String::new()),
+            (1_080_000_000, String::new()),
+        ];
+        let mut a = marks.clone();
+        for tick in [0, 54_000, 61_200, 90_000, 97_200] {
+            align_key(&marks, &mut a, tick, (25, 1));
+        }
+        assert_eq!(a[1].0, 680_000_000);
+        assert_eq!(a[2].0, 1_080_000_000);
+    }
+
+    #[test]
+    fn audio_tail_requires_a_matching_delay_and_continuity() {
+        assert!(delayed_audio(1010, 1000, 20, 1010, 10));
+        for (delay, end) in [
+            (10, 1010),
+            (20, 980),
+            (20, i64::MIN),
+            (270001, 1010),
+            (0, 1010),
+        ] {
+            assert!(!delayed_audio(1010, 1000, delay, end, 10));
+        }
+    }
+
+    #[test]
     fn existing_output_requires_approval_for_that_exact_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Film.mkv");
@@ -1376,6 +1826,8 @@ mod tests {
         let payload = b"small test file spanning several reads";
         fs::write(&original, payload).unwrap();
         let mut disc = Disc {
+            menu_titles: Vec::new(),
+            embedded_title: false,
             cover: None,
             fs: std::sync::Arc::new(crate::vfs::OsFs::new(&src, String::new())),
             kind: bd::DiscKind::Files,

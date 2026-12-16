@@ -4,6 +4,7 @@
 #[path = "intro.rs"]
 pub mod intro;
 use crate::codecs::{Kind, TrackInit};
+use sha2::{Digest, Sha256};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 const ID_EBML: u32 = 0x1A45DFA3;
@@ -99,6 +100,7 @@ pub struct MkvTrack {
     pub name: String,
     pub default: bool,
     pub forced: bool,
+    pub dovi: Option<crate::rip::dovi::Config>,
     /// Length of one frame in nanoseconds, when it is constant.
     pub default_duration_ns: Option<u64>,
 }
@@ -165,6 +167,14 @@ fn track_entry(t: &MkvTrack) -> Vec<u8> {
     if !t.init.private.is_empty() {
         e.extend(el(0x63A2, &t.init.private));
     }
+    if let Some(config) = &t.dovi {
+        e.extend(el_uint(0x6de7, 1));
+        for (kind, data) in [(b"hvcE", &config.hvce[..]), (b"dvcC", &config.dvcc[..])] {
+            let mut mapping = el(0x41e7, kind);
+            mapping.extend(el(0x41ed, data));
+            e.extend(el(0x41e4, &mapping));
+        }
+    }
     if let Some(d) = t.default_duration_ns {
         e.extend(el_uint(0x23E383, d));
     }
@@ -189,7 +199,52 @@ fn track_entry(t: &MkvTrack) -> Vec<u8> {
     el(0xAE, &e)
 }
 
+// Fixed-width timestamps let us align chapters after scanning the video without
+// moving any other element, including clusters already referenced by cues.
+fn chapter_element(chapters: &[(u64, String)]) -> Vec<u8> {
+    let mut atoms = Vec::new();
+    atoms.extend(el_uint(0x45BD, 0)); // chapters are not hidden
+    atoms.extend(el_uint(0x45DB, 1)); // the default edition
+    for (i, (start, name)) in chapters.iter().enumerate() {
+        let mut a = Vec::new();
+        a.extend(el_uint(0x73C4, i as u64 + 1));
+        a.extend(el(0x91, &start.to_be_bytes()));
+        a.extend(el_uint(0x98, 0));
+        a.extend(el_uint(0x4598, 1));
+        let mut d = Vec::new();
+        d.extend(el_str(0x85, name));
+        d.extend(el_str(0x437C, "eng"));
+        a.extend(el(0x80, &d));
+        atoms.extend(el(0xB6, &a));
+    }
+
+    el(ID_CHAPTERS, &el(0x45B9, &atoms))
+}
 impl<W: Write + Seek> MkvWriter<W> {
+    pub fn align_chapters(
+        &mut self,
+        before: &[(u64, String)],
+        after: &[(u64, String)],
+    ) -> io::Result<()> {
+        if before == after {
+            return Ok(());
+        }
+        let data = chapter_element(after);
+        if data.len() != chapter_element(before).len() {
+            return Err(io::Error::other("Chapter header changed length"));
+        }
+        let &(_, pos) = self
+            .positions
+            .iter()
+            .find(|(id, _)| *id == ID_CHAPTERS)
+            .ok_or_else(|| io::Error::other("Missing chapter header"))?;
+        let back = self.w.stream_position()?;
+        self.w.seek(SeekFrom::Start(self.segment_start + pos))?;
+        self.w.write_all(&data)?;
+        self.w.seek(SeekFrom::Start(back))?;
+        Ok(())
+    }
+
     /// Writes the file header. `chapters` are start times in nanoseconds with their names.
     pub fn new(
         mut w: W,
@@ -249,23 +304,8 @@ impl<W: Write + Seek> MkvWriter<W> {
             w.write_all(&el(ATTACHMENTS, &el(0x61A7, &file)))?;
         }
         if !chapters.is_empty() {
-            let mut atoms = Vec::new();
-            atoms.extend(el_uint(0x45BD, 0)); // chapters are not hidden
-            atoms.extend(el_uint(0x45DB, 1)); // the default edition
-            for (i, (start, name)) in chapters.iter().enumerate() {
-                let mut a = Vec::new();
-                a.extend(el_uint(0x73C4, i as u64 + 1));
-                a.extend(el_uint(0x91, *start));
-                a.extend(el_uint(0x98, 0));
-                a.extend(el_uint(0x4598, 1));
-                let mut d = Vec::new();
-                d.extend(el_str(0x85, name));
-                d.extend(el_str(0x437C, "eng"));
-                a.extend(el(0x80, &d));
-                atoms.extend(el(0xB6, &a));
-            }
             positions.push((ID_CHAPTERS, w.stream_position()? - segment_start));
-            w.write_all(&el(ID_CHAPTERS, &el(0x45B9, &atoms)))?;
+            w.write_all(&chapter_element(chapters))?;
         }
 
         let has_video = tracks.iter().any(|t| t.kind == Kind::Video);
@@ -499,6 +539,14 @@ fn read_size<R: Read>(r: &mut R) -> io::Result<(u64, u64)> {
 /// Walks a finished file and counts what is in it. Fails when the structure is broken: an
 /// element running past the end of the file, a missing section, or a wrong total size.
 pub fn verify<R: Read + Seek>(inner: R) -> io::Result<MkvSummary> {
+    verify_video(inner, None)
+}
+
+pub fn verify_video<R: Read + Seek>(
+    inner: R,
+    expected: Option<(&[MkvTrack], u64, [u8; 32], &std::sync::atomic::AtomicBool)>,
+) -> io::Result<MkvSummary> {
+    let mut video_hash = Sha256::new();
     /// A reader that knows where it is, so it can skip ahead without throwing its buffer away.
     struct At<R: Read + Seek> {
         r: io::BufReader<R>,
@@ -588,7 +636,20 @@ pub fn verify<R: Read + Seek>(inner: R) -> io::Result<MkvSummary> {
                     c.set_position(iend as u64);
                 }
             }
-            ID_TRACKS => saw_tracks = true,
+            ID_TRACKS => {
+                if let Some((tracks, _, _, _)) = expected {
+                    let header: Vec<u8> = tracks.iter().flat_map(track_entry).collect();
+                    if saw_tracks || size != header.len() as u64 {
+                        return Err(bad("unexpected track header"));
+                    }
+                    let mut data = vec![0; header.len()];
+                    r.read_exact(&mut data)?;
+                    if data != header {
+                        return Err(bad("Dolby Vision track metadata changed"));
+                    }
+                }
+                saw_tracks = true;
+            }
             ID_CLUSTER => {
                 s.clusters += 1;
                 let mut p = body;
@@ -626,12 +687,25 @@ pub fn verify<R: Read + Seek>(inner: R) -> io::Result<MkvSummary> {
                             return Err(bad("BlockGroup missing Block"));
                         }
                     } else if bid == ID_SIMPLEBLOCK {
-                        let (_, track_len) = read_size(&mut r)?;
+                        let (track, track_len) = read_size(&mut r)?;
                         if bsize < track_len + 3 {
                             return Err(bad("a block is too short"));
                         }
                         s.blocks += 1;
-                        s.block_payload_bytes += bsize - track_len - 3;
+                        let len = bsize - track_len - 3;
+                        s.block_payload_bytes += len;
+                        if let Some((_, video, _, cancel)) = expected {
+                            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Err(bad("Verification cancelled"));
+                            }
+                            if track == video {
+                                r.go(r.pos + 3)?;
+                                video_hash.update(len.to_be_bytes());
+                                if io::copy(&mut (&mut r).take(len), &mut video_hash)? != len {
+                                    return Err(bad("truncated video"));
+                                }
+                            }
+                        }
                     }
                     p = bend;
                 }
@@ -639,6 +713,11 @@ pub fn verify<R: Read + Seek>(inner: R) -> io::Result<MkvSummary> {
             _ => {}
         }
         pos = end;
+    }
+    if let Some((_, _, digest, _)) = expected {
+        if video_hash.finalize()[..] != digest {
+            return Err(bad("Dolby Vision video payload mismatch"));
+        }
     }
     if !saw_info || !saw_tracks {
         return Err(bad("the file has no info or track section"));
@@ -665,6 +744,56 @@ mod tests {
     }
 
     #[test]
+    fn verify_video_rejects_changed_packets_headers_and_cancellation() {
+        let tracks = [MkvTrack {
+            number: 1,
+            kind: Kind::Video,
+            init: TrackInit {
+                codec_id: "V_MPEGH/ISO/HEVC",
+                ..Default::default()
+            },
+            lang: "und".into(),
+            name: String::new(),
+            default: true,
+            forced: false,
+            dovi: Some(crate::rip::dovi::Config {
+                hvce: vec![1, 2],
+                dvcc: [1; 24],
+            }),
+            default_duration_ns: None,
+        }];
+        let mut w = MkvWriter::new(
+            Cursor::new(Vec::new()),
+            "Test",
+            "Test",
+            [7; 16],
+            &tracks,
+            &[],
+            None,
+        )
+        .unwrap();
+        let payload = b"video-payload";
+        w.write_frame(1, Kind::Video, 0, 10_000_000, true, payload)
+            .unwrap();
+        let bytes = w.finish().unwrap().0.into_inner();
+        let hash = Sha256::new()
+            .chain_update((payload.len() as u64).to_be_bytes())
+            .chain_update(payload)
+            .finalize()
+            .into();
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let check = |b: &[u8]| verify_video(Cursor::new(b), Some((&tracks, 1, hash, &cancelled)));
+        assert!(check(&bytes).is_ok());
+        for target in [&payload[..], b"dvcC", b"hvcE"] {
+            let mut bad = bytes.clone();
+            let at = bad.windows(target.len()).position(|x| x == target).unwrap();
+            bad[at] ^= 1;
+            assert!(check(&bad).is_err());
+        }
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(check(&bytes).is_err());
+    }
+    #[test]
     fn timed_pgs_roundtrip() {
         let track = MkvTrack {
             number: 1,
@@ -679,6 +808,7 @@ mod tests {
             name: String::new(),
             default: false,
             forced: false,
+            dovi: None,
             default_duration_ns: None,
         };
         let mut w = MkvWriter::new(
@@ -717,6 +847,7 @@ mod tests {
             name: String::new(),
             default: true,
             forced: false,
+            dovi: None,
             default_duration_ns: None,
         };
         let mut w = MkvWriter::new(
@@ -758,6 +889,7 @@ mod tests {
             name: String::new(),
             default: false,
             forced: false,
+            dovi: None,
             default_duration_ns: None,
         };
         let mut w = MkvWriter::new(

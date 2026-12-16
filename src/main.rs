@@ -16,6 +16,7 @@ mod codecs;
 mod database_update;
 mod disc_info;
 mod drive_tools;
+mod episodes;
 mod firmware;
 mod firmware_archive;
 mod image;
@@ -25,6 +26,7 @@ mod linux_drive;
 #[cfg(target_os = "linux")]
 mod linux_libre;
 mod look;
+mod lookup;
 #[cfg(any(target_os = "macos", test))]
 mod mac_drive;
 #[cfg(any(target_os = "macos", test))]
@@ -577,12 +579,7 @@ fn local_disc_sample() {
     let src = source::open_path_logged(Path::new(&root), &mut |_| {}).unwrap();
     let disc = source::scan(src, &settings.scan_options(), &mut |s| println!("{s}")).unwrap();
     assert!(!disc.protection.locked);
-    let mut title = disc
-        .titles
-        .iter()
-        .max_by_key(|t| t.duration)
-        .unwrap()
-        .clone();
+    let mut title = disc.titles[bd::main_title(&disc.titles).unwrap()].clone();
     title.items.truncate(1);
     let part = &mut title.items[0];
     title.duration = 5 * bd::TICKS_45K;

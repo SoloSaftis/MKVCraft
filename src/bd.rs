@@ -43,6 +43,8 @@ pub struct Track {
 pub struct Title {
     /// Number shown to the person and used in file names, from 0.
     pub index: usize,
+    /// Episode suggested from matching on-disc menu strings and playlist order.
+    pub menu_episode: Option<u16>,
     /// The playlist or file this title comes from, such as `00800.mpls`.
     pub source: String,
     pub items: Vec<PlayItem>,
@@ -56,6 +58,27 @@ pub struct Title {
     pub file_name: String,
     /// More than one camera angle on the disc; the first one is saved.
     pub angles: u8,
+}
+
+/// Position in the original title list, independent of checkboxes or filenames.
+/// Some disc playlists replay short clips for longer than the feature. The
+/// scanner counts each backing file once in Title::size. Cap the runtime
+/// credited to multi-part playlists at a conservative 1 Mbit/s of distinct
+/// media. This is a ranking hint only, never a reason to drop a playlist.
+pub fn main_title(titles: &[Title]) -> Option<usize> {
+    titles
+        .iter()
+        .enumerate()
+        .max_by_key(|(pos, t)| {
+            let video = t.tracks.iter().any(|tr| tr.kind == Kind::Video);
+            let duration = if t.items.len() > 1 && t.size != 0 && video {
+                t.duration.min(t.size.saturating_mul(TICKS_45K) / 125_000)
+            } else {
+                t.duration
+            };
+            (video, duration, t.size, std::cmp::Reverse(*pos))
+        })
+        .map(|(pos, _)| pos)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -113,6 +136,8 @@ impl DiscKind {
 }
 
 pub struct Disc {
+    pub embedded_title: bool,
+    pub menu_titles: Vec<String>,
     pub cover: Option<Arc<crate::movie::Cover>>,
     pub fs: Arc<dyn DiscFs>,
     pub kind: DiscKind,
@@ -571,7 +596,7 @@ pub fn scan_bluray(
         return Err("This is a DVD. This version reads Blu-ray discs, Blu-ray folders and image files; DVDs are not supported yet.".into());
     }
     let root = root.ok_or("No Blu-ray structure was found here (there is no BDMV folder).")?;
-    let (label, cover) = crate::movie::read(&*fs, &root, &opts.preferred_lang);
+    let (label, cover, embedded_title) = crate::movie::read(&*fs, &root, &opts.preferred_lang);
     let playlist_dir =
         find_dir(fs.as_ref(), &root, "PLAYLIST").ok_or("The disc has no PLAYLIST folder.")?;
     let stream_dir =
@@ -726,8 +751,19 @@ pub fn scan_bluray(
                 })
             })
             .collect();
+        // Ignore a terminal navigation stop in the final half second of
+        // an HEVC playlist. Keep scan and export chapter counts consistent.
+        if tracks.iter().any(|t| t.codec == Codec::Hevc)
+            && chapters.len() > 1
+            && chapters
+                .last()
+                .is_some_and(|&c| duration.saturating_sub(c) < TICKS_45K / 2)
+        {
+            chapters.pop();
+        }
         let angles = pl.items.iter().map(|i| i.angles).max().unwrap_or(1);
         titles.push(Title {
+            menu_episode: None,
             index: titles.len(),
             source: e.name.clone(),
             items,
@@ -813,8 +849,11 @@ pub fn scan_bluray(
             label.clone()
         };
     }
+    let menu_titles = crate::episodes::read_menu(fs.as_ref(), &root, &label, &mut titles);
     crate::movie::rename(&mut titles, &label, &opts.name_template);
     Ok(Disc {
+        menu_titles,
+        embedded_title,
         cover,
         fs,
         kind,
@@ -937,6 +976,7 @@ pub fn scan_files(
             format_duration(duration)
         ));
         titles.push(Title {
+            menu_episode: None,
             index: titles.len(),
             source: name.clone(),
             items: vec![PlayItem {
@@ -957,6 +997,8 @@ pub fn scan_files(
     }
     name_titles(&mut titles);
     Ok(Disc {
+        menu_titles: Vec::new(),
+        embedded_title: false,
         cover: None,
         fs,
         kind: DiscKind::Files,

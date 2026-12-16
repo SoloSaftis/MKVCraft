@@ -170,18 +170,26 @@ pub fn scan(a: &Access, name: &str, check: bool, offset: usize) -> Outcome {
         source::check_samples(&disc, &mut |_| {})
             .map_err(|_| "Disc sample check failed. Use a readable disc, folder or image.")?;
     }
-    let titles:Vec<_>=disc.titles.iter().skip(offset).take(20).map(|t|{
+    let plan = crate::episodes::Plan::detect(&disc.label, &disc.titles);
+    let mut episodes = vec![None; disc.titles.len()];
+    if let Some(p) = &plan {
+        for (n, &i) in p.order.iter().enumerate() {
+            episodes[i] = Some(p.code(n))
+        }
+    }
+    let titles:Vec<_>=disc.titles.iter().enumerate().skip(offset).take(20).map(|(i,t)|{
         let tracks:Vec<_>=t.tracks.iter().take(128).map(|tr|json!({
             "pid":tr.pid,"label":rip::track_label(tr),"language":tr.lang,"selected":tr.selected,
             "supported":tr.codec.can_save()
         })).collect();
-        json!({"index":t.index,"file":t.file_name,"duration":bd::format_duration(t.duration),
+        json!({"index":t.index,"file":t.file_name,"episode":episodes[i],"menu_episode":t.menu_episode,"duration":bd::format_duration(t.duration),
                "selected":t.selected,"bytes":t.size,"chapters":t.chapters.len(),"parts":t.items.len(),
                "track_count":t.tracks.len(),"tracks":tracks})
     }).collect();
     Ok(
-        json!({"kind":disc.kind.text(),"label":disc.label.chars().take(256).collect::<String>(),
+        json!({"kind":disc.kind.text(),"menu_titles":disc.menu_titles,"label":disc.label.chars().take(256).collect::<String>(),
         "protection":disc.protection.text(),"locked":disc.protection.locked,"sample_checked":check,
+        "main_title_index":bd::main_title(&disc.titles).filter(|_|plan.is_none()).map(|i|disc.titles[i].index),
         "title_count":disc.titles.len(),"offset":offset,"titles":titles,"skipped_count":disc.skipped.len()}),
     )
 }

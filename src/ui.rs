@@ -123,6 +123,8 @@ pub struct App {
     volumes: Vec<crate::macos::Volume>,
     drive_index: usize,
     track_picker: crate::track_menu::Picker,
+    lookup: crate::lookup::Lookup,
+    episodes: crate::episodes::Review,
     disc: Option<Disc>,
     source_text: String,
     scan_path: PathBuf,
@@ -181,6 +183,8 @@ fn stand_in_job() -> Job {
 
 fn snapshot(d: &Disc) -> Disc {
     Disc {
+        menu_titles: d.menu_titles.clone(),
+        embedded_title: d.embedded_title,
         cover: d.cover.clone(),
         fs: d.fs.clone(),
         kind: d.kind.clone(),
@@ -278,6 +282,8 @@ impl App {
             volumes: Vec::new(),
             drive_index: 0,
             track_picker: Default::default(),
+            lookup: Default::default(),
+            episodes: Default::default(),
             disc: None,
             source_text: String::new(),
             scan_path: PathBuf::new(),
@@ -543,7 +549,7 @@ impl App {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
                     ScanMsg::Log(s) => self.log(s),
-                    ScanMsg::Done(Ok(disc)) => {
+                    ScanMsg::Done(Ok(mut disc)) => {
                         finished = true;
                         self.log(format!(
                             "{}: {} {} found. Protection: {}.",
@@ -568,11 +574,8 @@ impl App {
                             &disc.label
                         };
                         self.output_dir = self.settings.output_dir_for(name);
-                        self.selection = if disc.titles.is_empty() {
-                            Node::Disc
-                        } else {
-                            Node::Title(0)
-                        };
+                        self.selection =
+                            bd::main_title(&disc.titles).map_or(Node::Disc, Node::Title);
                         self.cover = disc.cover.as_ref().map(|art| {
                             ctx.load_texture(
                                 "movie-cover",
@@ -581,6 +584,20 @@ impl App {
                             )
                         });
                         self.track_picker = Default::default();
+                        self.episodes.reset(
+                            &disc.label,
+                            &mut disc.titles,
+                            &self.settings.name_template,
+                        );
+                        if let Some(p) = &self.episodes.plan {
+                            self.selection = Node::Title(p.order[0]);
+                        }
+                        self.lookup.reset(
+                            &disc,
+                            self.episodes.plan.as_ref(),
+                            self.settings.auto_titles && !self.testing(),
+                            ctx,
+                        );
                         self.disc = Some(disc);
                     }
                     ScanMsg::Done(Err(e)) => {
@@ -1721,6 +1738,10 @@ impl App {
             return;
         };
         let mut selection = self.selection;
+        let plan = self.episodes.plan.as_ref();
+        let feature = plan
+            .map(|p| p.order[0])
+            .or_else(|| bd::main_title(&disc.titles));
         ui.horizontal(|ui| {
             let head = format!(
                 "{} — {}",
@@ -1749,18 +1770,16 @@ impl App {
                 }
                 if disc.titles.len() > 1
                     && ui
-                        .add_enabled(!busy, egui::Button::new("Longest only"))
+                        .add_enabled(!busy, egui::Button::new(if plan.is_some(){"Episodes only"}else{"Main movie only"}))
+                        .on_hover_text("Select the likely feature using video, runtime and distinct media size. Review the choice for alternate cuts or episodes.")
                         .clicked()
                 {
-                    if let Some((idx, _)) = disc
-                        .titles
-                        .iter()
-                        .enumerate()
-                        .max_by_key(|(_, t)| t.duration)
+                    if let Some(idx) = feature
                     {
+                        if let Some(p)=plan {p.select(&mut disc.titles)}else{
                         for (i, title) in disc.titles.iter_mut().enumerate() {
                             title.selected = i == idx;
-                        }
+                        }}
                         selection = Node::Title(idx);
                     }
                 }
@@ -1787,6 +1806,34 @@ impl App {
                 crate::track_menu::disc_rows(&disc.titles),
                 "For selected MKV titles only. Whole-disc backups keep every track.",
             );
+        }
+        self.lookup.controls(ui, disc, plan, busy);
+        let mut review = false;
+        if let Some(p) = plan {
+            ui.horizontal_wrapped(|ui| {
+                review = ui
+                    .add_enabled(!busy, egui::Button::new("Review episode order…"))
+                    .clicked();
+                let menu = p.order.iter().enumerate().all(|(n, &i)| {
+                    disc.titles[i]
+                        .menu_episode
+                        .is_some_and(|num| p.code(n) == format!("S{:02}E{num:02}", p.season))
+                });
+                ui.label(if menu {
+                    format!(
+                        "{} episodes · disc menu numbers, playlist order",
+                        p.order.len()
+                    )
+                } else {
+                    format!("{} suggested episodes · check before saving", p.order.len())
+                });
+            });
+        } else if matches!(
+            disc.kind,
+            DiscKind::BluRay | DiscKind::UltraHd | DiscKind::Avchd
+        ) && !disc.titles.is_empty()
+        {
+            review=ui.add_enabled(!busy,egui::Button::new("Name TV episodes…")).on_hover_text("Review similar titles as episodes on a disc without a recognized season label.").clicked();
         }
         if let Some(rows) = self.track_picker.show(ui.ctx()) {
             crate::track_menu::apply_disc(&mut disc.titles, rows);
@@ -1815,10 +1862,16 @@ impl App {
                 }
                 for (ti, t) in disc.titles.iter_mut().enumerate() {
                     let id = ui.make_persistent_id(("title", ti));
-                    let (arrow, _, _) = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, ti == 0)
+                    let (arrow, _, _) = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, feature == Some(ti))
                         .show_header(ui, |ui| {
                             let tick = ui.add_enabled(!busy, egui::Checkbox::without_text(&mut t.selected));
                             let text = look::heading(format!("Title {}", t.index + 1), 13.5);
+                            if let Some(p)=plan{
+                                if let Some(n)=p.order.iter().position(|&i|i==ti){ui.label(RichText::new(p.code(n)).strong());}
+                                else{ui.weak("Extra");}
+                            }else if feature == Some(ti) && t.tracks.iter().any(|tr|tr.kind==Kind::Video) {
+                                ui.label(RichText::new("Main").color(p.ok)).on_hover_text("Likely main movie");
+                            }
                             let name = ui.add_sized([88.0, 24.0], egui::Button::selectable(selection == Node::Title(ti), text));
                             if uitest::on() {
                                 uitest::mark(ui, &format!("tree.check{ti}"), tick.rect);
@@ -1869,6 +1922,9 @@ impl App {
         // is left blinking in a box the person is no longer using.
         if selection != self.selection {
             ui.ctx().memory_mut(|m| m.stop_text_input());
+        }
+        if review {
+            self.episodes.open(&disc.label, &disc.titles);
         }
         self.selection = selection;
     }
@@ -2287,7 +2343,12 @@ impl App {
         }
         // The file name pattern is live: an open disc gets its suggested names again.
         if rename && disc.kind != bd::DiscKind::Files {
-            crate::movie::rename(&mut disc.titles, &disc.label, &self.settings.name_template);
+            crate::movie::rename_with_plan(
+                &mut disc.titles,
+                &disc.label,
+                &self.settings.name_template,
+                self.episodes.plan.as_ref(),
+            );
             self.log
                 .push("Suggested file names were made again from the new pattern.".into());
         }
@@ -2385,7 +2446,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new("Auto follows the light or dark setting of the system and changes with it.").color(p.muted).size(12.0)).wrap());
                         ui.add_space(10.0);
                         ui.label(look::heading("Window", 13.5).color(p.strong));
-                        ui.checkbox(&mut d.show_log, "Show the log at the bottom of the window");
+                        ui.checkbox(&mut d.auto_titles,"Automatically look up missing titles online"); ui.small(crate::lookup::NOTICE);ui.checkbox(&mut d.show_log, "Show the log at the bottom of the window");
                         ui.checkbox(&mut d.expert_mode, "Expert mode (shows the track selection rule and the file name pattern)");
                         if d.expert_mode {
                             ui.add_space(10.0);
@@ -2527,6 +2588,13 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        if !self.busy() {
+            if let Some(disc) = &mut self.disc {
+                self.episodes.show(ctx, disc);
+                self.lookup
+                    .dialog(ctx, disc, self.episodes.plan.as_ref(), &mut self.settings);
+            }
+        }
         self.mcp_setup.show(ctx);
         if self.show_about {
             let mut open = true;
@@ -2551,6 +2619,7 @@ impl App {
                 ui.add_space(4.0);
                 let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
                 ui.label(RichText::new(format!("{bits}  ·  Disc keys are supplied separately.")).color(p.muted).size(12.0));
+                crate::lookup::credits(ui);
                 if ui.button("Third-party notices").clicked() {
                     self.notices = Notices { open: true, ..Default::default() };
                 }

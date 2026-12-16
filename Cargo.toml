@@ -1,6 +1,6 @@
 [package]
 name = "mkvcraft"
-version = "0.4.14"
+version = "0.4.16"
 edition = "2021"
 publish = false
 autoexamples = false

@@ -399,6 +399,7 @@ mod tests {
             selected: index != 1,
             name: String::new(),
             file_name: String::new(),
+            menu_episode: None,
             angles: 1,
         });
         let mut menu = Picker::default();

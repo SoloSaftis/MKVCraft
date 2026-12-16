@@ -20,6 +20,7 @@ pub struct Pes {
 pub struct PmtStream {
     pub pid: u16,
     pub stream_type: u8,
+    pub dovi: Option<Vec<u8>>,
     pub lang: String,
 }
 
@@ -360,6 +361,7 @@ impl Demux {
             let es_len = (((s[i + 3] & 0x0f) as usize) << 8) | s[i + 4] as usize;
             let mut lang = String::new();
             let mut private_type = None;
+            let mut dovi = None;
             let mut d = i + 5;
             let d_end = (d + es_len).min(end);
             while d + 2 <= d_end {
@@ -373,6 +375,7 @@ impl Demux {
                     0x0a if len >= 3 => {
                         lang = String::from_utf8_lossy(&body[..3]).to_ascii_lowercase();
                     }
+                    0xb0 => dovi = Some(body.to_vec()),
                     0x6a => private_type = Some(0x81), // AC-3
                     0x7a => private_type = Some(0x84), // E-AC-3
                     0x7b => private_type = Some(0x82), // DTS
@@ -389,6 +392,7 @@ impl Demux {
                 self.streams.push(PmtStream {
                     pid,
                     stream_type,
+                    dovi,
                     lang,
                 });
             }
@@ -550,6 +554,19 @@ pub mod tests {
         out
     }
 
+    #[test]
+    fn transport_table_retains_dolby_vision_dependency() {
+        let mut d = Demux::new(Some(vec![]));
+        let mut section = vec![
+            2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x24, 0xf0, 0x15, 0xf0, 9, 0xb0, 7,
+        ];
+        let descriptor = [1, 0, 14, 0x36, 0x80, 0x8f, 0x60];
+        section.extend(descriptor);
+        section.extend([0; 4]);
+        d.pmt(&section);
+        assert_eq!(d.streams[0].pid, 0x1015);
+        assert_eq!(d.streams[0].dovi.as_deref(), Some(&descriptor[..]));
+    }
     #[test]
     fn round_trip_with_odd_chunks() {
         let mut cc = 0;

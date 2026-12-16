@@ -810,6 +810,9 @@ pub fn parse_hevc_sps(nal: &[u8]) -> Option<HevcSps> {
 
 #[derive(Default)]
 pub struct HevcFramer {
+    preserve_units: bool,
+    static_hdr: [Option<Vec<u8>>; 2],
+    saw_picture: bool,
     vps: Option<Vec<u8>>,
     sps: Option<Vec<u8>>,
     pps: Vec<Vec<u8>>,
@@ -817,6 +820,78 @@ pub struct HevcFramer {
     pending: Pending,
 }
 
+// Prefix SEI can contain multiple messages. Copy only the two static HDR
+// messages into hvcC/hvcE. Leave the entire original NAL in the picture,
+// including HDR10+, user data and any unknown messages.
+fn static_hdr_sei(nal: &[u8], slots: &mut [Option<Vec<u8>>; 2]) {
+    if nal.len() < 5
+        || nal.len() > 65535
+        || nal[0] >> 1 != 39
+        || nal[0] & 1 != 0
+        || nal[1] >> 3 != 0
+    {
+        return;
+    }
+    let rbsp = unescape_nal(&nal[2..]);
+    let Some(mut rest) = rbsp.strip_suffix(&[0x80]) else {
+        return;
+    };
+    fn number(bytes: &mut &[u8]) -> Option<usize> {
+        let mut n = 0;
+        loop {
+            let (&b, r) = bytes.split_first()?;
+            *bytes = r;
+            n += b as usize;
+            if b != 255 {
+                return Some(n);
+            }
+        }
+    }
+    let mut found = [None, None];
+    while !rest.is_empty() {
+        let (Some(kind), Some(size)) = (number(&mut rest), number(&mut rest)) else {
+            return;
+        };
+        let Some((payload, next)) = rest.split_at_checked(size) else {
+            return;
+        };
+        rest = next;
+        let slot = match (kind, size) {
+            (137, 24) => 0,
+            (144, 4) => 1,
+            _ => continue,
+        };
+        if slots[slot].is_some() || found[slot].is_some() {
+            continue;
+        }
+        let mut unit = vec![nal[0], nal[1], kind as u8, size as u8];
+        let mut zeros = 0;
+        for &b in payload {
+            if zeros == 2 && b <= 3 {
+                unit.push(3);
+                zeros = 0
+            }
+            unit.push(b);
+            zeros = if b == 0 { zeros + 1 } else { 0 };
+        }
+        unit.push(0x80);
+        found[slot] = Some(unit);
+    }
+    for (slot, value) in slots.iter_mut().zip(found) {
+        if value.is_some() {
+            *slot = value
+        }
+    }
+}
+
+impl HevcFramer {
+    pub fn dual_layer() -> Self {
+        Self {
+            preserve_units: true,
+            ..Self::default()
+        }
+    }
+}
 impl Framer for HevcFramer {
     fn push(&mut self, pes: &Pes, out: &mut Vec<Frame>) {
         let mut data = Vec::with_capacity(pes.data.len() + 16);
@@ -844,7 +919,8 @@ impl Framer for HevcFramer {
                 has_slice = false;
             }
             match t {
-                35 | 38 => continue, // delimiter and filler
+                39 if !self.saw_picture => static_hdr_sei(nal, &mut self.static_hdr),
+                35 | 38 if !self.preserve_units => continue, // delimiter and filler
                 32 => {
                     if self.vps.is_none() {
                         self.vps = Some(nal.to_vec());
@@ -867,6 +943,7 @@ impl Framer for HevcFramer {
                 _ => {}
             }
             if t < 32 {
+                self.saw_picture = true;
                 has_slice = true;
                 // A slice that starts a picture.
                 if nal.len() > 2 && nal[2] & 0x80 != 0 {
@@ -904,14 +981,20 @@ impl Framer for HevcFramer {
         p.push(0xf8 | ((info.bit_depth_chroma - 8) as u8 & 7));
         p.extend_from_slice(&[0, 0]); // average frame rate: not stated
         p.push(((info.sub_layers as u8 & 7) << 3) | ((info.nesting as u8) << 2) | 3);
-        p.push(3);
-        let arrays: [(u8, Vec<&Vec<u8>>); 3] = [
+        let messages = self.static_hdr.iter().flatten().collect::<Vec<_>>();
+        p.push(if messages.is_empty() { 3 } else { 4 });
+        let arrays = [
             (32, vec![vps]),
             (33, vec![sps]),
             (34, self.pps.iter().collect()),
+            (39, messages),
         ];
         for (t, units) in arrays {
-            p.push(0x80 | t);
+            if units.is_empty() {
+                continue;
+            }
+            // Further prefix SEI may occur in-band.
+            p.push(if t == 39 { t } else { 0x80 | t });
             p.extend_from_slice(&(units.len() as u16).to_be_bytes());
             for u in units {
                 p.extend_from_slice(&(u.len() as u16).to_be_bytes());
@@ -1847,6 +1930,26 @@ impl Framer for PgsFramer {
             audio: None,
         })
     }
+}
+
+#[test]
+fn static_hdr_keeps_only_mastering_and_light_messages() {
+    let mut slots = [None, None];
+    let mut hdr = vec![78, 1, 4, 3, 0xb5, 0, 0x3c, 137, 24];
+    hdr.extend([42; 24]);
+    hdr.extend([144, 4, 0, 0, 3, 0, 0, 0x80]);
+    static_hdr_sei(&hdr, &mut slots);
+    assert_eq!(slots[0].as_ref().unwrap().len(), 29);
+    assert_eq!(
+        slots[1].as_deref(),
+        Some(&[78, 1, 144, 4, 0, 0, 3, 0, 0, 0x80][..])
+    );
+    let mut invalid = [None, None];
+    hdr.pop();
+    static_hdr_sei(&hdr, &mut invalid);
+    assert_eq!(invalid, [None, None]);
+    static_hdr_sei(&[78, 1, 4, 2, 0xb5, 1, 0x80], &mut invalid);
+    assert_eq!(invalid, [None, None]);
 }
 
 #[cfg(test)]

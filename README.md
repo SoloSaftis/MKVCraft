@@ -270,3 +270,46 @@ Open **Video Optimizer → Season Movie**. Add 2–64 finished MKVCraft or compa
 Review the cuts by keyframe and use **Create temporary preview** to check the transition. Check the missing track warnings. Choose **Save Season Movie** and a new MKV filename with room for a full copy. Saving and verification can take a long time. Each stage reports progress and can be cancelled.
 
 The Rust writer copies compatible video, audio and subtitle packets without re-encoding and reads them back to check their hashes and timestamps. It creates one chapter per episode, keeps the first cover and replaces the original chapter lists and custom segment tags. Missing tracks have gaps. Tracks with identical settings are matched by occurrence, so review language and commentary order. TrueHD restarts can introduce a short gap. Subtitles spanning a cut may display differently. This feature uses the same input restrictions as Intro removal. A new episode must start at a video keyframe. Incompatible track layouts stop the export. Keep the original episodes.
+
+## UHD Dolby Vision preview
+
+For supported dual-stream Profile 7 UHD titles, **Save titles** automatically pairs the primary HEVC video with its enhancement stream using presentation timestamps. Keep the primary video selected. The log reports detection and a separate read-back result. The preview checks each RPU checksum, both video layers, and the saved track header and video payloads. It rejects missing pairs and corrupt metadata before publishing the MKV. Ordinary HDR10 remains HDR10.
+
+This preview targets UHD PIDs 0x1011 and 0x1015. Other layouts may be unsupported. A successful structural check on an older MKV cannot establish whether every source layer was captured. Keep your original until you verify the new file on compatible equipment. Older HDR10 files need an original Dolby Vision source to restore missing data.
+
+Selecting a TrueHD track also saves its embedded Dolby Digital fallback when detected. The fallback stays separate and is never made the default. At the natural end of a playlist, continuous audio that started late can finish up to three seconds after the video. An intentional video cut still ends the audio.
+
+For HEVC playlists, chapter starts can move back to a nearby random access picture by at most eight frames or 350 ms, whichever is shorter. A final mark less than half a second from the end is treated as a navigation stop when earlier chapters exist. The writer copies initial HDR mastering and light-level messages into the decoder configuration for each available HEVC layer and keeps the original in-frame metadata. Verify dynamic HDR against the actual source before replacing any backup.
+
+### Main movie selection
+
+The **Main** label identifies the likely feature. **Main movie only** ticks just that title. Automatic filenames and the MCP scan field `main_title_index` use the same choice. The scanner prefers video and estimates how much runtime a multi-part playlist can support from its distinct media files, so repeating a short clip need not outrank a movie. Review alternate cuts and TV episodes before saving. All titles stay available, and custom filename patterns are unchanged.
+
+### TV episode suggestions
+
+On recognized season discs, use **Review episode order…** to compare playlists with the disc menu. Change the season and starting episode, move rows up or down, or move a title between episodes and extras. Applying replaces title and file names for this scan and selects just the episodes. It does not change saved files. **Episodes only** changes the ticks without replacing names.
+
+On compatible discs, matching English episode headings and play buttons in the disc menu supply the episode range. The app suggests playlist order when the primary playlists match the count. Menu software is never executed. For the previously checked Game of Thrones season 1 edition, known playlist runtimes provide a fallback. If numbering is unavailable, the desktop app can continue from the previous disc of the same series and season, including corrections you applied. This sequence is kept only in the current session. For other season labels, similar video and audio tracks, runtime and size suggest episode groups. Playlist order can differ from broadcast order. A starting number of 0 keeps the disc number in the suggested names. The MCP scan returns an episode suggestion per title and no single main title for a detected group.
+
+Labels such as `Show S02D03`, `Show Season 2 Disc 3` and `Show Sesong 2 Disc 3` can trigger episode suggestions. For an unrecognized Blu-ray or UHD label, choose **Name TV episodes…**, review the suggested group, and enter the show name, season and first episode. Only applying the changes replaces filenames. The app cannot determine broadcast order from disc size alone.
+
+### Disc titles and optional online lookup
+
+Open **Disc titles & online lookup…** after a Blu-ray or UHD scan. The scanner looks for embedded disc metadata and quoted text in small Blu-ray Java menu archives. It never runs menu software. Graphics, custom scripts, large archives and some languages can leave gaps. The MCP scan includes local `menu_titles` candidates in their original discovery order. That order has no relationship to playlist numbers.
+
+Choose **Search online** once or enable **Look up missing details automatically on each scan**. The setting is off by default. Automatic search uses an embedded title on an unlocked disc. When only a folder or volume label is available, review or edit the search text before searching manually. Only the desktop interface performs these lookups.
+
+- Series names go to [TVmaze](https://www.tvmaze.com/) ([CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/)). Review the episode order and first number before applying names. A match marked **Menu text + TVmaze** also appears in the disc menu. A TV listing alone cannot confirm playlist order.
+- Film titles go to [Wikidata](https://www.wikidata.org/). Check the year and source for remakes and alternate cuts.
+
+The online search leaves current names intact. **Use name** replaces one proposed title and filename for this scan. It leaves existing files and track selection alone. The primary providers require no account or API key.
+
+#### Cross-checks and offline results
+
+The disc supplies the playlist, duration and menu evidence. TVmaze supplies broadcast order and, where exactly one DVD list exists, DVD order. These can differ. MKVCraft displays competing names and time differences side by side. A difference over two minutes triggers review. Listings may include advertising time. A high-confidence episode suggestion requires matching menu text, a matching menu number and a consistent published runtime. Always verify the actual playlist order.
+
+For a second source, open **Optional TMDB cross-check and fallback**. Paste a [TMDB API Read Access Token](https://www.themoviedb.org/settings/api) for this session or configure the environment variable `MKVCRAFT_TMDB_TOKEN` before starting the desktop app. The app sends the title and, for shows, the season number to TMDB when configured. If one provider fails, the available results remain visible. Without a token, the app uses the primary provider and local cache. This product uses the TMDB API but is not endorsed or certified by TMDB. [TMDB logo source](https://commons.wikimedia.org/wiki/File:Tmdb.new.logo.svg).
+
+Search responses, including title information, are stored in `title-cache` beside `settings.conf`. Search uses cached responses for seven days. **Refresh from network** checks immediately. Older cached responses remain available during outages. To clear the history, close the app and remove just that cache directory. The cache contains no access token or media. Online results never modify track selection or reorder playlists.
+
+Some discs share menu references with other episodes. The checked Game of Thrones Season 2 Disc 4 UHD edition includes entries for episodes 5, 6 and 10. MKVCraft suggests episode 10 only when the menu, title text and primary playlist details match this edition. For other shows, a lone primary UHD playlist with lossless sound can take priority over a group of smaller bonus titles. This signal alone does not establish a season episode number. Choose **Episodes only** to leave extras out of the export.

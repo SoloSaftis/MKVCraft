@@ -42,7 +42,7 @@ fn decode(bytes: Vec<u8>) -> Option<Cover> {
     })
 }
 
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -101,7 +101,7 @@ fn safe_image(name: &str) -> bool {
         })
 }
 
-pub fn read(fs: &dyn DiscFs, root: &str, lang: &str) -> (String, Option<Arc<Cover>>) {
+pub fn read(fs: &dyn DiscFs, root: &str, lang: &str) -> (String, Option<Arc<Cover>>, bool) {
     let dir = if root.is_empty() {
         "META/DL".into()
     } else {
@@ -161,18 +161,41 @@ pub fn read(fs: &dyn DiscFs, root: &str, lang: &str) -> (String, Option<Arc<Cove
         )
         .map(Arc::new)
     });
-    if title.is_empty() {
+    let embedded = !title.is_empty();
+    if !embedded {
         title = clean(&fs.label().replace('_', " "));
     }
-    (title, cover)
+    (title, cover, embedded)
 }
 
 pub fn rename(titles: &mut [bd::Title], movie: &str, pattern: &str) {
-    let feature = titles.iter().max_by_key(|t| t.duration).map(|t| t.index);
+    let plan = crate::episodes::Plan::detect(movie, titles);
+    rename_with_plan(titles, movie, pattern, plan.as_ref());
+}
+
+pub fn rename_with_plan(
+    titles: &mut [bd::Title],
+    movie: &str,
+    pattern: &str,
+    plan: Option<&crate::episodes::Plan>,
+) {
+    let mut episodes = vec![None; titles.len()];
+    if let Some(plan) = plan {
+        for (n, &i) in plan.order.iter().enumerate() {
+            episodes[i] = Some(plan.name(n));
+        }
+    }
+    let feature = if plan.is_none() {
+        bd::main_title(titles)
+    } else {
+        None
+    };
     let mut extra = 0;
-    for t in titles.iter_mut() {
+    for (pos, t) in titles.iter_mut().enumerate() {
         let standard = pattern == crate::settings::DEFAULT_NAME_TEMPLATE && !movie.is_empty();
-        let suggested = if standard && Some(t.index) != feature {
+        let suggested = if let Some(name) = episodes[pos].take().filter(|_| standard) {
+            name
+        } else if standard && Some(pos) != feature {
             extra += 1;
             format!("{movie} - Extra {extra:02}")
         } else {
@@ -210,10 +233,70 @@ pub fn rename(titles: &mut [bd::Title], movie: &str, pattern: &str) {
 mod tests {
     use super::*;
     #[test]
+    fn feature_ranking_uses_distinct_video_without_hiding_extras() {
+        use crate::codecs::{Codec, Kind};
+        let playlist = |index, seconds, bytes, parts| bd::Title {
+            index,
+            duration: seconds * bd::TICKS_45K,
+            size: bytes,
+            source: format!("{index:05}.mpls"),
+            items: vec![
+                bd::PlayItem {
+                    path: "clip.m2ts".into(),
+                    in_time: Some(0),
+                    out_time: Some(45000),
+                    size: bytes
+                };
+                parts
+            ],
+            tracks: vec![bd::Track {
+                pid: 4113,
+                codec: Codec::Hevc,
+                kind: Kind::Video,
+                lang: String::new(),
+                format: 0,
+                rate: 0,
+                selected: false,
+                weight: 0,
+                detail: None,
+            }],
+            selected: true,
+            menu_episode: None,
+            angles: 1,
+            chapters: vec![],
+            name: String::new(),
+            file_name: String::new(),
+        };
+        assert_eq!(bd::main_title(&[]), None);
+        let mut pair = [
+            playlist(0, 9732u64, 473_954_304, 252),
+            playlist(1, 8870u64, 90_785_230_848, 1),
+        ];
+        rename(&mut pair, "Film", crate::settings::DEFAULT_NAME_TEMPLATE);
+        assert_eq!(pair[1].file_name, "Film.mkv");
+        assert_eq!(pair[0].file_name, "Film - Extra 01.mkv");
+        assert!(pair.iter().all(|t| t.selected));
+        pair.swap(0, 1);
+        pair[0].selected = false;
+        assert_eq!(bd::main_title(&pair), Some(0));
+        // A real seamless-branching feature can have hundreds of parts.
+        pair[1].size = 70_000_000_000;
+        assert_eq!(bd::main_title(&pair), Some(1));
+        pair[1].tracks.clear();
+        assert_eq!(bd::main_title(&pair), Some(0));
+        pair[1] = pair[0].clone();
+        assert_eq!(bd::main_title(&pair), Some(0));
+        pair[1].duration += 1;
+        pair[1].size = 0;
+        assert_eq!(bd::main_title(&pair), Some(1));
+    }
+
+    #[test]
     fn automatic_labels_and_custom_patterns() {
         let title = |index, duration| bd::Title {
             index,
             duration,
+            menu_episode: None,
             angles: 1,
             source: format!("{index:05}.mpls"),
             items: vec![],
@@ -240,6 +323,7 @@ mod tests {
         let title = |index, name: &str, selected| bd::Title {
             index,
             duration: 1,
+            menu_episode: None,
             angles: 1,
             source: String::new(),
             items: vec![],

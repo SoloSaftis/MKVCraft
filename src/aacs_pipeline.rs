@@ -606,6 +606,8 @@ mod tests {
         let protection = bd::check_protection(&*fs, "BDMV", Some(video));
         assert!(!protection.locked);
         let disc = bd::Disc {
+            menu_titles: Vec::new(),
+            embedded_title: false,
             cover: None,
             fs,
             protection,

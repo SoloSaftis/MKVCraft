@@ -45,6 +45,7 @@ pub struct Settings {
     /// Shows the rule and file-name pattern boxes.
     pub expert_mode: bool,
     pub show_log: bool,
+    pub auto_titles: bool,
     pub last_open_dir: String,
     pub theme: ThemeChoice,
     /// The drive letter that is ticked when the app starts, so the person's reader is
@@ -78,6 +79,7 @@ impl Default for Settings {
             name_template: DEFAULT_NAME_TEMPLATE.into(),
             expert_mode: false,
             show_log: true,
+            auto_titles: false,
             last_open_dir: String::new(),
             theme: ThemeChoice::Auto,
             drive_letter: String::new(),
@@ -171,6 +173,7 @@ impl Settings {
                 "selection_rule" => self.selection_rule = v.to_string(),
                 "name_template" => self.name_template = v.to_string(),
                 "expert_mode" => self.expert_mode = v == "1",
+                "auto_titles" => self.auto_titles = v == "1",
                 "show_log" => self.show_log = v == "1",
                 "last_open_dir" => self.last_open_dir = v.to_string(),
                 "drive_letter" => self.drive_letter = v.to_string(),
@@ -259,8 +262,8 @@ impl Settings {
             ThemeChoice::Dark => "dark",
         };
         format!(
-            "min_title_seconds = {}\nretry_count = {}\nread_buffer_mb = {}\ndestination_type = {}\ndestination_dir = {}\npreferred_language = {}\nselection_rule = {}\nname_template = {}\nexpert_mode = {}\nshow_log = {}\nlast_open_dir = {}\ntheme = {}\ndrive_letter = {}\ndrive_maker = {}\ndrive_model = {}\ndrive_firmware = {}\ndrive_serial = {}\ndrive_bus = {}\ndrive_firmware_date = {}\nkeys_path = {}\nai_base = {}\nai_model = {}\n",
-            self.min_title_seconds, self.retry_count, self.read_buffer_mb, dt, self.destination_dir, self.preferred_language, self.selection_rule, self.name_template, self.expert_mode as u8, self.show_log as u8, self.last_open_dir, theme, self.drive_letter, self.drive_maker, self.drive_model, self.drive_firmware, self.drive_serial, self.drive_bus, self.drive_firmware_date, self.keys_path,self.ai.base,self.ai.model
+            "min_title_seconds = {}\nretry_count = {}\nread_buffer_mb = {}\ndestination_type = {}\ndestination_dir = {}\npreferred_language = {}\nselection_rule = {}\nname_template = {}\nexpert_mode = {}\nauto_titles = {}\nshow_log = {}\nlast_open_dir = {}\ntheme = {}\ndrive_letter = {}\ndrive_maker = {}\ndrive_model = {}\ndrive_firmware = {}\ndrive_serial = {}\ndrive_bus = {}\ndrive_firmware_date = {}\nkeys_path = {}\nai_base = {}\nai_model = {}\n",
+            self.min_title_seconds, self.retry_count, self.read_buffer_mb, dt, self.destination_dir, self.preferred_language, self.selection_rule, self.name_template, self.expert_mode as u8, self.auto_titles as u8,self.show_log as u8, self.last_open_dir, theme, self.drive_letter, self.drive_maker, self.drive_model, self.drive_firmware, self.drive_serial, self.drive_bus, self.drive_firmware_date, self.keys_path,self.ai.base,self.ai.model
         )
     }
 
@@ -348,6 +351,7 @@ mod tests {
     #[test]
     fn text_round_trip_and_limits() {
         let s = Settings {
+            auto_titles: true,
             ai: crate::ai::Config {
                 base: "https://example.org/v1".into(),
                 model: "chat".into(),
