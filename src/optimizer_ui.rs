@@ -69,6 +69,7 @@ enum Event {
     Season(Arc<season::Plan>),
     SeasonJoin(usize, tempfile::TempDir),
     Movie(PathBuf, u64),
+    Playlist(PathBuf, u64),
     Intro(Arc<intro::Episode>),
     Join(tempfile::TempDir),
     Edited(PathBuf, u64),
@@ -158,6 +159,10 @@ impl Window {
             Ok(Event::SeasonJoin(i, d)) => {
                 self.season.preview = Some((i, d));
                 self.note = "Join ready. Use Play preview beside that episode.".into();
+            }
+            Ok(Event::Playlist(path, n)) => {
+                self.season.saved = Some(path);
+                self.note = format!("VLC playlist saved • {n} bytes • Original MKVs unchanged");
             }
             Ok(Event::Movie(path, n)) => {
                 self.season.saved = Some(path);
@@ -1136,6 +1141,7 @@ enum Tab {
 }
 #[derive(Default)]
 struct SeasonPane {
+    playlist: bool,
     paths: Vec<PathBuf>,
     names: Vec<String>,
     plan: Option<Arc<season::Plan>>,
@@ -1209,7 +1215,26 @@ impl Window {
         let mut preview = None;
         let mut save = false;
         ui.label(look::heading("Season Movie", 23.).color(p.strong));
-        ui.label("Make one MKV with a chapter for each episode. The first episode keeps its intro. All originals stay in place.");
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let old = state.playlist;
+                ui.selectable_value(&mut state.playlist, false, "Single MKV");
+                ui.selectable_value(
+                    &mut state.playlist,
+                    true,
+                    "VLC playlist · skip repeated intros",
+                );
+                if old != state.playlist {
+                    state.reset();
+                    self.note.clear();
+                }
+            });
+        });
+        if state.playlist {
+            ui.label("Keep episode 1 intact. VLC skips the reviewed intros in later episodes and plays any scenes before them. Only a small playlist is written. All tracks stay in the MKVs.");
+        } else {
+            ui.label("Make one MKV with a chapter for each episode. The first episode keeps its intro. All originals stay in place.");
+        }
         ui.add_space(10.);
         ui.add_enabled_ui(!busy, |ui| {
             Self::section(ui, "1. Choose episodes in playback order", |ui| {
@@ -1221,13 +1246,13 @@ impl Window {
                         }
                     }
                     if ui.add_enabled(!state.paths.is_empty(), egui::Button::new("Clear list")).clicked() {
-                        *state = SeasonPane::default();
+                        *state = SeasonPane{playlist:state.playlist,..Default::default()};
                         self.note.clear();
                     }
                     ui.label(format!("{} episodes", state.paths.len()));
-                    scan = ui.add_enabled((2..=64).contains(&state.paths.len()), egui::Button::new("Check tracks & find intros").min_size(egui::vec2(205., 32.))).clicked();
+                    scan = ui.add_enabled((2..=64).contains(&state.paths.len()), egui::Button::new(if state.playlist{"Find repeated intros"}else{"Check tracks & find intros"}).min_size(egui::vec2(205., 32.))).clicked();
                 });
-                if let Some(plan) = &state.plan {
+                if let Some(plan) = state.plan.as_ref().filter(|_| !state.playlist) {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Audio & subtitles…").clicked() {
                             self.picker.start_season(plan.rows.clone());
@@ -1236,10 +1261,11 @@ impl Window {
                     });
                 }
                 ui.weak("Select 2–64 finished MKVs. Files are added in number order. Move the episode with the opening you want to the top before scanning.");
+                if state.playlist {ui.weak("Choose all episodes from one season folder. Playback keeps each file’s own audio and subtitles.");}
             });
             ui.add_space(10.);
             let plan = state.plan.clone();
-            Self::section(ui, "2. Review chapter names and intro cuts", |ui| {
+            Self::section(ui, if state.playlist{"2. Review playlist names and skips"}else{"2. Review chapter names and intro cuts"}, |ui| {
                 if state.paths.is_empty() {
                     ui.weak("The episode list, chapter times and cut points will appear here.");
                     return;
@@ -1281,19 +1307,19 @@ impl Window {
                             let ep = &plan.items[i];
                             let old = state.choices[i - 1];
                             if matches!(old,Selection::Unresolved) || matches!(old,Selection::Remove(l,r) if ep.suggestion==Some((l,r))) {
-                                ui.weak(&ep.note);
+                                ui.weak(if state.playlist {ep.note.trim_end_matches(" Preview the join before saving.")} else {&ep.note});
                             }
                             let mut choice = old;
                             ui.horizontal_wrapped(|ui| {
                                 match old {
                                     Selection::Remove(l, r) => {
                                         ui.label(format!(
-                                            "Remove {}.{:03} – {}.{:03}   ·   {:.1} s",
+                                            "{} {}.{:03} – {}.{:03}   ·   {:.1} s", if state.playlist{"Skip"}else{"Remove"},
                                             optimizer::timecode(ep.keys[l] / 1000), ep.keys[l] % 1000,
                                             optimizer::timecode(ep.keys[r] / 1000), ep.keys[r] % 1000,
                                             (ep.keys[r] - ep.keys[l]) as f64 / 1000.
                                         ));
-                                        if ui.button("Create temporary preview").clicked() {
+                                        if !state.playlist && ui.button("Create temporary preview").clicked() {
                                             preview = Some((i, l, r))
                                         }
                                         if let Some((index, dir)) = &state.preview {
@@ -1377,7 +1403,7 @@ impl Window {
             ui.add_space(10.);
             Self::section(ui, "3. Save the season", |ui| {
                 let Some(plan) = &state.plan else {
-                    ui.weak("Check tracks and intros before saving.");
+                    ui.weak(if state.playlist {"Find and review intros before saving."} else {"Check tracks and intros before saving."});
                     return;
                 };
                 let (starts, duration, saved) = match plan.timeline(&state.choices) {
@@ -1387,6 +1413,20 @@ impl Window {
                         return;
                     }
                 };
+                if state.playlist {
+                    let skipped = state.choices.iter().filter(|c| matches!(c, Selection::Remove(..))).count();
+                    ui.strong(format!("{} episodes · {} playback · {} intros skipped", starts.len(), optimizer::timecode(duration/1000), skipped));
+                    ui.label("Save beside the episodes. Keep the playlist and MKVs together when moving the folder. VLC may pause briefly at a skip. Opening an MKV directly still plays the original intro.");
+                    ui.checkbox(&mut state.reviewed, "I checked the order and the intro ranges.");
+                    save = ui.add_enabled(
+                        state.reviewed && state.names.iter().all(|n| !n.trim().is_empty()),
+                        egui::Button::new("Save VLC playlist…").min_size(egui::vec2(210.,34.))
+                    ).clicked();
+                    if let Some(file) = &state.saved {
+                        ui.label(file.display().to_string());
+                    }
+                    return;
+                }
                 ui.strong(format!(
                     "{} chapters   ·   {}   ·   About {} output   ·   Save about {}",
                     starts.len(),
@@ -1413,10 +1453,15 @@ impl Window {
         if scan {
             let paths = state.paths.clone();
             state.reset();
+            let playlist = state.playlist;
             self.start("Reading season", move |job| {
-                season::prepare(job, &paths)
-                    .map(|p| Event::Season(Arc::new(p)))
-                    .map_err(|e| e.to_string())
+                if playlist {
+                    season::prepare_playlist(job, &paths)
+                } else {
+                    season::prepare(job, &paths)
+                }
+                .map(|p| Event::Season(Arc::new(p)))
+                .map_err(|e| e.to_string())
             });
         } else if let Some((i, l, r)) = preview {
             let map = state.plan.as_ref().unwrap().selected_map(i, true);
@@ -1436,6 +1481,28 @@ impl Window {
                 .map_err(|e| e.to_string())?;
                 Ok(Event::SeasonJoin(i, dir))
             });
+        } else if save && state.playlist {
+            let folder = state.paths[0].parent().unwrap();
+            let title = folder
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Season");
+            if let Some(path) = rfd::FileDialog::new()
+                .set_directory(folder)
+                .set_file_name(format!("{title}.m3u8"))
+                .add_filter("VLC playlist", &["m3u8"])
+                .save_file()
+            {
+                let plan = state.plan.clone().unwrap();
+                let choices = state.choices.clone();
+                let names = state.names.clone();
+                state.saved = None;
+                self.start("Saving playlist", move |job| {
+                    season::save_playlist(job, &plan, &choices, &names, &path)
+                        .map(|n| Event::Playlist(path, n))
+                        .map_err(|e| e.to_string())
+                });
+            }
         } else if save {
             if let Some(path) = rfd::FileDialog::new()
                 .set_directory(state.paths[0].parent().unwrap())

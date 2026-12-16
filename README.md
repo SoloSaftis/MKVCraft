@@ -313,3 +313,9 @@ For a second source, open **Optional TMDB cross-check and fallback**. Paste a [T
 Search responses, including title information, are stored in `title-cache` beside `settings.conf`. Search uses cached responses for seven days. **Refresh from network** checks immediately. Older cached responses remain available during outages. To clear the history, close the app and remove just that cache directory. The cache contains no access token or media. Online results never modify track selection or reorder playlists.
 
 Some discs share menu references with other episodes. The checked Game of Thrones Season 2 Disc 4 UHD edition includes entries for episodes 5, 6 and 10. MKVCraft suggests episode 10 only when the menu, title text and primary playlist details match this edition. For other shows, a lone primary UHD playlist with lossless sound can take priority over a group of smaller bonus titles. This signal alone does not establish a season episode number. Choose **Episodes only** to leave extras out of the export.
+
+### VLC season playlists
+
+In **Video Optimizer → Season Movie**, choose **VLC playlist · skip repeated intros**. Add 2–64 finished MKVs from the same folder in playback order. Choose **Find repeated intros**, review the ranges and choose **No intro** for any episode that should play in full. Save the new `.m3u8` beside the episodes.
+
+The first episode plays in full. For later episodes, VLC plays any cold open and then resumes at the end of the opening. A brief pause can occur as VLC reopens a file. The playlist uses VLC playback options. Other players may ignore them and play a split episode twice. Keep the playlist with the original filenames when moving the season. Each MKV keeps its original tracks and chapters. This saves rewriting the video and leaves the original file sizes unchanged.

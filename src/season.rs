@@ -8,6 +8,7 @@ use std::{
 use crate::track_menu::Row;
 #[derive(Clone)]
 pub struct Plan {
+    playlist_only: bool,
     pub rows: Vec<Row>,
     pub items: Vec<Arc<Episode>>,
     template: usize,
@@ -188,6 +189,7 @@ fn layout(items: Vec<Arc<Episode>>) -> io::Result<Plan> {
         })
         .collect();
     let mut plan = Plan {
+        playlist_only: false,
         rows: vec![],
         items,
         template,
@@ -199,6 +201,22 @@ fn layout(items: Vec<Arc<Episode>>) -> io::Result<Plan> {
     Ok(plan)
 }
 pub fn prepare(job: &Job, paths: &[PathBuf]) -> io::Result<Plan> {
+    layout(scan_items(job, paths)?)
+}
+pub fn prepare_playlist(job: &Job, paths: &[PathBuf]) -> io::Result<Plan> {
+    let items = scan_items(job, paths)?;
+    // Playback uses each file's own tracks. No common mux layout is required.
+    Ok(Plan {
+        playlist_only: true,
+        gaps: vec![String::new(); items.len()],
+        items,
+        template: 0,
+        rows: vec![],
+        maps: vec![],
+        headers: vec![],
+    })
+}
+fn scan_items(job: &Job, paths: &[PathBuf]) -> io::Result<Vec<Arc<Episode>>> {
     if !(2..=64).contains(&paths.len()) {
         return Err(bad("Choose 2 to 64 finished episodes."));
     }
@@ -230,7 +248,7 @@ pub fn prepare(job: &Job, paths: &[PathBuf]) -> io::Result<Plan> {
         items.push(Arc::new(ep));
     }
     items.insert(0, Arc::new(reference.unwrap().0));
-    layout(items)
+    Ok(items)
 }
 impl Plan {
     pub fn select(&mut self, rows: Vec<Row>) -> io::Result<()> {
@@ -337,6 +355,118 @@ fn chapter_table(starts: &[u64], names: &[String]) -> io::Result<Vec<u8>> {
     }
     Ok(el(0x45b9, &edition))
 }
+// Keep paths relative to the season directory. VLC resolves M3U8 lines as URLs.
+fn relative_uri(file: &Path) -> io::Result<String> {
+    use std::fmt::Write as _;
+    let name = file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| bad("Use UTF-8 episode filenames."))?;
+    if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err(bad(
+            "Choose an episode filename without control characters or slashes.",
+        ));
+    }
+    let mut out = String::from("./");
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte))
+        } else {
+            write!(out, "%{byte:02X}").unwrap()
+        }
+    }
+    Ok(out)
+}
+fn playlist_item(
+    text: &mut String,
+    file: &Path,
+    name: &str,
+    start: u64,
+    end: u64,
+    duration: u64,
+) -> io::Result<()> {
+    use std::fmt::Write as _;
+    if name.trim().is_empty()
+        || name.len() > 512
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        || start > end
+        || end >= duration
+    {
+        return Err(bad("Review the episode name and intro range."));
+    }
+    let uri = relative_uri(file)?;
+    let label = name.trim();
+    if start < end && start > 0 {
+        writeln!(text, "#EXTINF:-1,{label} (before intro)").unwrap();
+        writeln!(
+            text,
+            "#EXTVLCOPT:stop-time={}.{:03}",
+            start / 1000,
+            start % 1000
+        )
+        .unwrap();
+        writeln!(text, "{uri}").unwrap();
+    }
+    writeln!(text, "#EXTINF:-1,{label}").unwrap();
+    if end > start {
+        writeln!(
+            text,
+            "#EXTVLCOPT:start-time={}.{:03}",
+            end / 1000,
+            end % 1000
+        )
+        .unwrap();
+    }
+    writeln!(text, "{uri}").unwrap();
+    Ok(())
+}
+pub fn save_playlist(
+    job: &Job,
+    plan: &Plan,
+    choices: &[Selection],
+    names: &[String],
+    path: &Path,
+) -> io::Result<u64> {
+    check(job)?;
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("m3u8"))
+        || path.try_exists()?
+    {
+        return Err(bad(
+            "Choose a new .m3u8 filename. Existing files stay untouched.",
+        ));
+    }
+    let folder = path
+        .parent()
+        .ok_or_else(|| bad("Choose the season folder."))?
+        .canonicalize()?;
+    if names.len() != plan.items.len() {
+        return Err(bad("Check the episode names."));
+    }
+    plan.timeline(choices)?;
+    let mut text = String::from("#EXTM3U\n");
+    for (i, (ep, name)) in plan.items.iter().zip(names).enumerate() {
+        check(job)?;
+        ep.source.verify()?;
+        if ep.source.file.parent() != Some(folder.as_path()) {
+            return Err(bad(
+                "Save the playlist in the folder containing all the episodes.",
+            ));
+        }
+        let (start, end) = plan.range(i, choices)?;
+        playlist_item(&mut text, &ep.source.file, name, start, end, ep.duration)?;
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
+    std::io::Write::write_all(&mut tmp, text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    check(job)?;
+    tmp.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(text.len() as u64)
+}
+
 pub fn save_movie(
     job: &Job,
     plan: &Plan,
@@ -345,6 +475,9 @@ pub fn save_movie(
     path: &Path,
 ) -> io::Result<u64> {
     check(job)?;
+    if plan.playlist_only {
+        return Err(bad("Check tracks before creating a single movie."));
+    }
     let (starts, duration, savings) = plan.timeline(choices)?;
     let chapters = chapter_table(&starts, names)?;
     let folder = path.parent().ok_or_else(|| bad("Choose a destination."))?;
@@ -439,6 +572,21 @@ pub fn save_movie(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portable_playlist_preserves_cold_opens_and_encodes_paths() {
+        let mut text = String::new();
+        let file = Path::new("Æ #2 100%.mkv");
+        playlist_item(&mut text, file, "First", 0, 0, 10000).unwrap();
+        playlist_item(&mut text, file, "Second", 2000, 7125, 10000).unwrap();
+        playlist_item(&mut text, file, "Third", 0, 3000, 10000).unwrap();
+        assert_eq!(text.matches("./%C3%86%20%232%20100%25.mkv").count(), 4);
+        assert_eq!(text.matches("#EXTVLCOPT:stop-time=").count(), 1);
+        assert!(text.contains("stop-time=2.000\n"));
+        assert!(text.contains("start-time=7.125\n"));
+        assert!(text.contains("start-time=3.000\n"));
+        assert!(playlist_item(&mut text, file, "Bad\n#EXTVLCOPT:foo", 0, 2, 3).is_err());
+        assert!(playlist_item(&mut text, file, "Bad", 0, 3, 3).is_err());
+    }
     #[test]
     fn chapters_require_names() {
         assert!(chapter_table(&[0, 10000], &["Pilot".into(), " ".into()]).is_err());
