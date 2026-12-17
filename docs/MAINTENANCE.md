@@ -62,7 +62,7 @@ Use the packaging script's fresh build for release checks. It verifies edition a
 
 ### Linux
 
-Use the Linux source tree itself, preserving case. Run the following in each chosen source root. Use a clean shell without Windows build flags.
+Use the Linux source tree itself, preserving case. Run the following in each chosen source root. Keep a separate Cargo target directory per edition. Copied build caches can make an integration test launch another edition’s executable. Confirm the MCP tool list and embedded package count before packaging. Use a clean shell without Windows build flags.
 
 ```sh
 unset CARGO_TARGET_DIR CARGO_ENCODED_RUSTFLAGS MKVCRAFT_BUNDLE_FIRMWARE
@@ -82,7 +82,7 @@ If building your own equivalent from public source, you must supply the addition
 1. Create an isolated private copy. Give it separate installer identities, install paths, menu labels, package names and tests. Keep the public app firmware-free.
 2. Organize the local archive by manufacturer and model. Use a schema-1 JSON object with a `records` array. Each record has `brand`, `vendor`, `model`, `revision`, `platform`, `destination`, `origin`, `sha256`, `bytes` and a relative `path`. Reject traversal, links, duplicate paths, unexpected files, length mismatches and altered hashes. Original file names are hints only.
 3. Use the full inventory only for recognition. Cross-check the exact reviewed OEM identity against both [catalogue](../firmware/catalog.tsv) and [allowlist](../firmware/libredrive.tsv). Only matching reviewed entries can appear as candidates or embedded payloads. Preserve [all drive checks](../README.md#firmware). A working drive stays unchanged.
-4. Expose read-only model search, file hash checks and offline verification. Enforce input grants for the Personal MCP `firmware_database` file option. Test a denied path, archive-only match, unknown file and reviewed match. The reference build has 849 indexed files, 58 reviewed packages and 24 MCP tools. Public has 23 tools and zero embedded packages.
+4. Expose read-only model search, file hash checks and offline verification. Enforce input grants for the Personal MCP `firmware_database` file option. Test a denied path, archive-only match, unknown file and reviewed match. The reference build has 849 indexed files, 58 reviewed packages and 25 MCP tools. Public has 24 tools and zero embedded packages.
 5. Review public fixes individually against the private implementation. Keep private changes, media and installer output out of the public checkout. Preserve previous installers and a separate encrypted backup.
 
 ## Review and release

@@ -1,6 +1,7 @@
 """Linux integration checks using a trusted local public package."""
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGES, _, VERSION = runpy.run_path(str(ROOT / "packaging/setup_linux.py"))["EDITIONS"]["public"]
 
 
 class SetupTest(unittest.TestCase):
@@ -24,12 +26,10 @@ class SetupTest(unittest.TestCase):
         folder = base / "MKVCraft/installers/Linux"
         folder.mkdir(parents=True)
         self.manifest = folder / "SHA256SUMS"
-        self.deb = folder / "mkvcraft_0.4.8-1_amd64.deb"
+        self.deb = folder / f"mkvcraft_{VERSION}-1_amd64.deb"
+        self.packages = PACKAGES if (PACKAGES / self.deb.name).is_file() else PACKAGES / VERSION
         for target in (self.manifest, self.deb):
-            packages = ROOT / "installers/Linux"
-            if not (packages / self.deb.name).exists():
-                packages /= "0.4.8"
-            shutil.copyfile(packages / target.name, target)
+            shutil.copyfile(self.packages / target.name, target)
 
     def setup_app(self, *args, error=None):
         result = subprocess.run([sys.executable, self.script, *args], cwd=self.home,
@@ -56,7 +56,7 @@ class SetupTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("rpm"), "rpm is unavailable")
     def test_rpm_header_and_payload_sha256(self):
-        rpm = ROOT / "installers/Linux/mkvcraft-0.4.8-1.x86_64.rpm"
+        rpm = self.packages / f"mkvcraft-{VERSION}-1.x86_64.rpm"
         if not rpm.is_file():
             self.skipTest("No RPM in this DEB-only transfer")
         result = subprocess.run(["rpm", "-Kv", rpm], timeout=30, capture_output=True,
@@ -66,6 +66,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn("Payload SHA256 digest: OK", result.stdout)
 
     def test_requires_explicit_version(self):
+        self.setup_app("--edition", "public", "--v048", error="0.4.8")
         self.setup_app("--edition", "public", "--v047", error="0.4.7")
         self.setup_app("--edition", "public", "--v046", error="0.4.6")
         self.setup_app("--edition", "public", "--v045", error="0.4.5")
