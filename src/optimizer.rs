@@ -272,6 +272,9 @@ impl Encoder {
                 cmd.args(["-preset", "p6", "-rc", "constqp", "-qp", quality]);
             } else if self.codec.ends_with("_qsv") {
                 cmd.args(["-global_quality", quality]);
+                if self.codec == "hevc_qsv" {
+                    cmd.args(["-bf:v:0", "0"]);
+                }
             } else {
                 cmd.args(["-q:v", ["85", "75", "65"][q], "-allow_sw", "0"]);
             }
@@ -413,6 +416,20 @@ pub struct Media {
     pub blocked: Option<String>,
 }
 impl Media {
+    #[cfg(test)]
+    pub(crate) fn layout_fixture() -> Self {
+        Self {
+            tracks: Vec::new(),
+            file: PathBuf::new(),
+            len: 1 << 30,
+            modified: std::time::UNIX_EPOCH,
+            info: json!({"streams":[{"codec_type":"video","width":3840,"height":2160,"pix_fmt":"yuv420p10le","color_transfer":"smpte2084"}]}),
+            video: 0,
+            duration: 3600.,
+            summary: "3840 × 2160 · HEVC · 10-bit · HDR (PQ)".into(),
+            blocked: None,
+        }
+    }
     fn keeps(&self, i: usize) -> bool {
         !self.tracks.iter().any(|r| r.id == i as u64 && !r.keep)
     }
@@ -1781,6 +1798,25 @@ mod tests {
         video["color_range"] = json!("unknown");
         video["codec_name"] = json!("hevc");
         assert!(!vc1_limited_default(&video));
+    }
+    #[test]
+    fn intel_hevc_preserves_decode_order_for_irregular_timestamps() {
+        for codec in ["hevc_qsv", "av1_qsv", "hevc_nvenc"] {
+            let encoder = Encoder {
+                codec,
+                device: None,
+            };
+            for ten_bit in [false, true] {
+                let mut command = Command::new("ffmpeg");
+                encoder.args(&mut command, 1, ten_bit, false);
+                let args: Vec<_> = command.get_args().collect();
+                assert_eq!(
+                    args.windows(2)
+                        .any(|pair| pair[0] == "-bf:v:0" && pair[1] == "0"),
+                    codec == "hevc_qsv"
+                );
+            }
+        }
     }
     #[test]
     fn platform_encoders_use_ten_bit_surfaces() {

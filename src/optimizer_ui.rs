@@ -40,8 +40,9 @@ pub fn open() -> eframe::Result {
             eframe::icon_data::from_png_bytes(include_bytes!("../packaging/mkvcraft.png"))
                 .expect("icon"),
         )
-        .with_inner_size([1180., 940.])
-        .with_min_inner_size([490., 410.]);
+        .with_inner_size([1040., 620.])
+        .with_min_inner_size([380., 320.])
+        .with_maximized(cfg!(windows));
     eframe::run_native(
         "MKVCraft Video Optimizer",
         eframe::NativeOptions {
@@ -50,20 +51,23 @@ pub fn open() -> eframe::Result {
             ..Default::default()
         },
         Box::new(|cc| {
-            look::install(&cc.egui_ctx);
-            for theme in [egui::Theme::Light, egui::Theme::Dark] {
-                cc.egui_ctx.style_mut_of(theme, |s| {
-                    for kind in [egui::TextStyle::Body, egui::TextStyle::Button] {
-                        if let Some(font) = s.text_styles.get_mut(&kind) {
-                            font.size = 15.;
-                        }
-                    }
-                });
-            }
+            install_style(&cc.egui_ctx);
             look::set_theme(&cc.egui_ctx, crate::settings::Settings::load().theme);
             Ok(Box::new(Window::default()))
         }),
     )
+}
+fn install_style(ctx: &egui::Context) {
+    look::install(ctx);
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        ctx.style_mut_of(theme, |style| {
+            for kind in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                if let Some(font) = style.text_styles.get_mut(&kind) {
+                    font.size = 15.;
+                }
+            }
+        });
+    }
 }
 enum Event {
     Season(Arc<season::Plan>),
@@ -229,7 +233,7 @@ impl Window {
         ui.horizontal_wrapped(|ui| {
             if let Some(enc) = self.encoders.get(self.encoder) {
                 egui::ComboBox::from_id_salt("codec")
-                    .width(295.)
+                    .width(ui.available_width().min(295.))
                     .selected_text(enc.label())
                     .show_ui(ui, |ui| {
                         for (i, e) in self.encoders.iter().enumerate() {
@@ -277,6 +281,14 @@ impl Window {
             self.invalidate();
         }
     }
+    fn selected_scene(&self, duration: f64) -> Result<optimizer::Scene> {
+        let scene = optimizer::Scene {
+            start: optimizer::timestamp(&self.scene_start)?,
+            length: self.scene_length,
+        };
+        scene.validate(duration)?;
+        Ok(scene)
+    }
     fn scene_controls(&mut self, ui: &mut egui::Ui) {
         let p = look::pal(ui);
         let Some(m) = self.media.clone() else {
@@ -321,49 +333,10 @@ impl Window {
         if old.0 != self.scene_start || old.1 != self.scene_length {
             self.invalidate()
         }
-        let scene = optimizer::timestamp(&self.scene_start).and_then(|start| {
-            let s = optimizer::Scene {
-                start,
-                length: self.scene_length,
-            };
-            s.validate(m.duration)?;
-            Ok(s)
-        });
-        if let Err(reason) = &scene {
+        if let Err(reason) = self.selected_scene(m.duration) {
             ui.colored_label(p.warn, reason);
         }
-        ui.weak("Both clips start at the preceding keyframe. Look for a new sample folder beside your output.");
-        if look::primary_button(
-            ui,
-            "Create & verify sample",
-            scene.is_ok() && m.blocked.is_none() && !self.encoders.is_empty(),
-        )
-        .clicked()
-        {
-            let scene = scene.unwrap();
-            let enc = self.encoders[self.encoder].clone();
-            let quality = self.quality;
-            let gpu = self.gpu_decode;
-            let out = self.output.clone();
-            self.invalidate();
-            self.sampling = true;
-            self.start("Preparing your scene", move |job| {
-                let folder = out.parent().ok_or("Choose an output folder.")?;
-                optimizer::sample(
-                    job,
-                    &m,
-                    folder,
-                    scene,
-                    optimizer::Settings {
-                        encoder: &enc,
-                        quality,
-                        gpu,
-                    },
-                )
-                .map(Event::Sample)
-            });
-            self.scene_job = self.task.as_ref().map(|(job, _)| job.clone());
-        }
+        ui.weak("Create a sample to compare two clips beside the output file. Both start at the preceding keyframe.");
         if let Some(s) = &self.sample {
             ui.colored_label(
                 p.ok,
@@ -660,9 +633,9 @@ impl Window {
         let p = look::pal(ui);
         let busy = self.task.is_some();
         ui.add_enabled_ui(!busy, |ui| {
-            Self::section(ui, "1. Movie and output location", |ui| {
+            Self::section(ui, "1. Choose a movie", |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Open MKV…").clicked() {
+                    if look::primary_button(ui, "Open MKV…", true).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("Matroska", &["mkv"])
                             .pick_file()
@@ -671,10 +644,10 @@ impl Window {
                         }
                     }
                     if let Some(name) = self.source.file_name() {
-                        ui.strong(name.to_string_lossy())
+                        ui.add(egui::Label::new(egui::RichText::new(name.to_string_lossy()).strong()).truncate())
                             .on_hover_text(self.source.display().to_string());
                     } else {
-                        ui.weak("Your original is always kept.");
+                        ui.weak("Choose a local MKV. Your original stays untouched.");
                     }
                 });
                 if let Some(m) = &self.media {
@@ -706,17 +679,33 @@ impl Window {
                             }
                         }
                         if let Some(name) = self.output.file_name() {
-                            ui.label(name.to_string_lossy())
+                            ui.add(egui::Label::new(name.to_string_lossy()).truncate())
                                 .on_hover_text(self.output.display().to_string());
                         }
                     });
                 }
             });
+            if self.media.is_none() {
+                return;
+            }
             ui.add_space(7.);
-            Self::section(ui, "2. Video format and quality", |ui| self.choices(ui));
+            Self::section(ui, "2. Choose format and quality", |ui| self.choices(ui));
             ui.add_space(7.);
-            Self::section(ui, "3. Compare a scene", |ui| self.scene_controls(ui));
+            Self::section(ui, "3. Compare a scene (optional)", |ui| self.scene_controls(ui));
         });
+    }
+    fn review(&mut self, ui: &mut egui::Ui) {
+        if self.media.is_none() {
+            return;
+        }
+        Self::section(ui, "4. Review the output", |ui| {
+            ui.add(egui::Label::new(self.output.display().to_string()).wrap());
+            if !self.saved {
+                self.forecast(ui);
+            }
+        });
+        ui.add_space(7.);
+        self.preservation(ui);
     }
     fn actions(&mut self, ui: &mut egui::Ui) {
         let p = look::pal(ui);
@@ -738,46 +727,77 @@ impl Window {
                     }
                 }
             });
-        } else {
-            ui.label(look::heading("4. Full movie", 16.).color(p.strong));
-            if !self.saved {
-                self.forecast(ui);
-            }
-            let ready = self.media.as_ref().is_some_and(|m| m.blocked.is_none())
-                && !self.encoders.is_empty();
-            let conflict = self.media.is_some()
-                && self.output.symlink_metadata().is_ok()
-                && (self.error || !self.note.starts_with("Saved "));
-            if conflict {
-                ui.colored_label(
-                    p.warn,
-                    "Destination exists. Use Change output… to choose a new file.",
-                );
-            }
+        } else if let Some(movie) = self.media.clone() {
+            let ready = movie.blocked.is_none() && self.encoders.get(self.encoder).is_some();
+            let scene = self.selected_scene(movie.duration);
+            let conflict = self.output.symlink_metadata().is_ok();
             let permitted = self.estimate.as_ref().is_none_or(|e| {
-                (self.allow_growth || self.media.as_ref().is_some_and(|m| e.bytes < m.len))
+                (self.allow_growth || e.bytes < movie.len)
                     && crate::rip::free_space(&self.output).is_none_or(|free| free >= e.bytes)
             });
+            if conflict && !self.saved {
+                ui.colored_label(p.warn, "Output exists. Choose Change output… in step 1.");
+            } else if !permitted {
+                ui.colored_label(
+                    p.warn,
+                    "Check space and confirm any size increase in step 4.",
+                );
+            }
+            let compact = ui.available_width() < 580.;
             ui.horizontal_wrapped(|ui| {
+                let sample = look::primary_button(
+                    ui,
+                    if compact { "Sample" } else { "Create sample" },
+                    ready && scene.is_ok(),
+                )
+                .on_hover_text("Save and verify just the scene in step 3.")
+                .clicked();
                 let measure = ui
                     .add_enabled(
                         ready,
-                        egui::Button::new("Estimate full movie size & time")
-                            .min_size(egui::vec2(190., 30.)),
+                        egui::Button::new(if compact {
+                            "Estimate"
+                        } else {
+                            "Estimate size & time"
+                        })
+                        .min_size(egui::vec2(0., 30.)),
                     )
+                    .on_hover_text("Test up to three short scenes without saving a movie.")
                     .clicked();
                 let save = ui
                     .add_enabled(
-                        ready && self.output.symlink_metadata().is_err() && permitted,
-                        egui::Button::new("Optimize full movie").min_size(egui::vec2(126., 30.)),
+                        ready && !conflict && permitted,
+                        egui::Button::new("Optimize full movie").min_size(egui::vec2(0., 30.)),
                     )
+                    .on_hover_text("Encode the entire movie into a new MKV.")
                     .clicked();
-                if measure || save {
-                    let m = self.media.clone().unwrap();
+                if sample || measure || save {
+                    let m = movie;
                     let enc = self.encoders[self.encoder].clone();
                     let q = self.quality;
                     let gpu = self.gpu_decode;
-                    if measure {
+                    if sample {
+                        let Ok(scene) = scene else { return };
+                        let out = self.output.clone();
+                        self.invalidate();
+                        self.sampling = true;
+                        self.start("Preparing your scene", move |job| {
+                            let folder = out.parent().ok_or("Choose an output folder.")?;
+                            optimizer::sample(
+                                job,
+                                &m,
+                                folder,
+                                scene,
+                                optimizer::Settings {
+                                    encoder: &enc,
+                                    quality: q,
+                                    gpu,
+                                },
+                            )
+                            .map(Event::Sample)
+                        });
+                        self.scene_job = self.task.as_ref().map(|(job, _)| job.clone());
+                    } else if measure {
                         self.full = None;
                         self.saved = false;
                         self.estimate = None;
@@ -800,12 +820,20 @@ impl Window {
             });
         }
         if !self.note.is_empty() {
-            ui.colored_label(if self.error { p.warn } else { p.ok }, &self.note);
+            let color = if self.error { p.warn } else { p.ok };
+            let summary = self.note.lines().next().unwrap_or_default();
+            ui.add(egui::Label::new(egui::RichText::new(summary).color(color)).truncate())
+                .on_hover_text(&self.note);
         }
     }
 }
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.render(ui);
+    }
+}
+impl Window {
+    fn render(&mut self, ui: &mut egui::Ui) {
         self.poll(ui.ctx());
         if let Some(rows) = self.picker.show(ui.ctx()) {
             match self.tab {
@@ -835,9 +863,9 @@ impl eframe::App for Window {
         }
         egui::Panel::top("optimizer_tabs").show(ui, |ui| {
             ui.add_enabled_ui(self.task.is_none(), |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let old = self.tab;
-                    ui.selectable_value(&mut self.tab, Tab::Optimize, "Video optimization");
+                    ui.selectable_value(&mut self.tab, Tab::Optimize, "Optimize");
                     ui.selectable_value(&mut self.tab, Tab::Intro, "Intro removal");
                     ui.selectable_value(&mut self.tab, Tab::Season, "Season Movie");
                     if old != self.tab {
@@ -878,30 +906,51 @@ impl eframe::App for Window {
             });
             return;
         }
-        egui::Panel::bottom("movie_actions")
-            .min_size(168.)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("movie_footer")
-                    .max_height((ui.ctx().content_rect().height() * 0.36).max(120.))
-                    .show(ui, |ui| self.actions(ui));
-            });
+        self.movie_panel(ui);
+    }
+    fn movie_panel(&mut self, ui: &mut egui::Ui) {
+        if self.media.is_some() || self.task.is_some() || !self.note.is_empty() {
+            egui::Panel::bottom("optimizer_actions")
+                .resizable(false)
+                .show(ui, |ui| {
+                    ui.add_space(4.);
+                    self.actions(ui);
+                    ui.add_space(4.);
+                });
+        }
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.label(look::heading("Video Optimizer", 24.));
-                ui.label("Compare a scene first, then decide whether to optimize the full movie. The original is always kept.");
-                ui.add_space(12.);
-                if self.media.is_some() && ui.available_width() >= 1040. {
-                    ui.columns(2, |cols| {
-                        self.controls(&mut cols[0]);
-                        self.preservation(&mut cols[1]);
-                    });
-                } else {
-                    self.controls(ui);
-                    ui.add_space(8.);
-                    self.preservation(ui);
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("optimizer_workspace")
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if self.media.is_none() {
+                        ui.label(look::heading("Video Optimizer", 24.));
+                        ui.label(
+                            "Choose AV1 or HEVC, compare a short sample, then save a smaller copy.",
+                        );
+                        ui.add_space(10.);
+                    }
+                    if !self.note.is_empty() {
+                        ui.colored_label(
+                            if self.error {
+                                look::pal(ui).warn
+                            } else {
+                                look::pal(ui).ok
+                            },
+                            &self.note,
+                        );
+                    }
+                    if self.media.is_some() && ui.available_width() >= 940. {
+                        ui.columns(2, |cols| {
+                            self.controls(&mut cols[0]);
+                            self.review(&mut cols[1]);
+                        });
+                    } else {
+                        self.controls(ui);
+                        ui.add_space(8.);
+                        self.review(ui);
+                    }
+                });
         });
     }
 }
@@ -1521,6 +1570,94 @@ impl Window {
                         .map(|n| Event::Movie(path, n))
                         .map_err(|e| e.to_string())
                 });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod optimizer_layout_tests {
+    use super::*;
+
+    #[test]
+    fn actions_stay_on_screen_when_resizing_and_scaling() {
+        let ctx = egui::Context::default();
+        install_style(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut window = Window {
+            source: PathBuf::from(format!("{}.mkv", "Movie".repeat(30))),
+            output: dir.path().join("movie.optimized.mkv"),
+            media: Some(Arc::new(Media::layout_fixture())),
+            encoders: vec![Encoder {
+                codec: "hevc_qsv",
+                device: None,
+            }],
+            quality: 1,
+            scene_start: "00:00:05".into(),
+            scene_length: 5,
+            estimate: Some(optimizer::Estimate {
+                bytes: 1 << 29,
+                seconds: 1200.,
+                scenes: 3,
+                sampled: 18.,
+                low: 1 << 28,
+                high: 1 << 30,
+            }),
+            ..Default::default()
+        };
+        for (width, height, scale) in [
+            (1180., 620., 1.),
+            (768., 460., 1.5),
+            (380., 320., 2.),
+            (980., 540., 1.25),
+        ] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            for busy in [false, true] {
+                let (_sender, receiver) = mpsc::channel();
+                window.task = busy.then(|| (Job::default(), receiver));
+                window.note = "Long status message ".repeat(12);
+                let mut labels = Vec::new();
+                for _ in 0..3 {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(scale);
+                    let mut output = ctx.run_ui(input, |ui| window.render(ui));
+                    output.textures_delta.clear();
+                    labels.clear();
+                    for clipped in output.shapes {
+                        if let egui::Shape::Text(text) = clipped.shape {
+                            let bounds = text.visual_bounding_rect();
+                            if screen.contains_rect(bounds)
+                                && clipped.clip_rect.contains_rect(bounds)
+                            {
+                                labels.push(text.galley.text().to_owned());
+                            }
+                        }
+                    }
+                }
+                let expected: &[&str] = if busy {
+                    &["Cancel task"]
+                } else if width < 580. {
+                    &["Sample", "Estimate", "Optimize full movie"]
+                } else {
+                    &[
+                        "Create sample",
+                        "Estimate size & time",
+                        "Optimize full movie",
+                    ]
+                };
+                for label in expected {
+                    assert!(
+                        labels.iter().any(|visible| visible == label),
+                        "{width}x{height} at {scale}: missing {label}, visible {labels:?}"
+                    );
+                }
             }
         }
     }
