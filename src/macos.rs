@@ -115,9 +115,14 @@ mod tests {
     }
     #[test]
     fn support_uses_absolute_home() {
+        let home = Path::new(if cfg!(windows) {
+            "C:/Users/Test User"
+        } else {
+            "/Users/Test User"
+        });
         assert_eq!(
-            support(Path::new("/Users/Test User")).unwrap(),
-            Path::new("/Users/Test User/Library/Application Support")
+            support(home).unwrap(),
+            home.join("Library").join("Application Support")
         );
         assert!(support(Path::new(".")).is_none());
     }
