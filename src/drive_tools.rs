@@ -1283,7 +1283,7 @@ mod tests {
                         )),
                         ..Default::default()
                     };
-                    let _ = ctx.run_ui(input, |ui| {
+                    let mut output = ctx.run_ui(input, |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
                             extent = egui::ScrollArea::vertical()
                                 .show(ui, |ui| {
@@ -1293,6 +1293,7 @@ mod tests {
                                 .content_size;
                         });
                     });
+                    output.textures_delta.clear();
                 }
                 assert!(
                     extent.x <= width,
