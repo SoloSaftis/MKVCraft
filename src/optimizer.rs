@@ -499,6 +499,12 @@ impl Media {
     fn streams(&self) -> &[Value] {
         self.info["streams"].as_array().unwrap()
     }
+    fn input(&self, cmd: &mut Command) {
+        if self.streams()[self.video]["codec_name"] == "vc1" {
+            cmd.args(["-fflags", "+genpts"]);
+        }
+        input(cmd, &self.file);
+    }
     fn unchanged(&self) -> Result<()> {
         let m = fs::symlink_metadata(&self.file).map_err(|e| e.to_string())?;
         if m.is_file() && m.len() == self.len && m.modified().ok() == Some(self.modified) {
@@ -547,6 +553,14 @@ impl Media {
             .collect();
         json!([tracks, self.info["chapters"]])
     }
+}
+fn vc1_limited_default(video: &Value) -> bool {
+    video["codec_name"] == "vc1"
+        && video["pix_fmt"] == "yuv420p"
+        && video["color_transfer"] == "bt709"
+        && video["color_space"] == "bt709"
+        && video["color_primaries"] == "bt709"
+        && matches!(video["color_range"].as_str(), None | Some("unknown"))
 }
 pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
     let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
@@ -634,6 +648,7 @@ pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
     let hdr = match v["color_transfer"].as_str() {
         Some("smpte2084") => "HDR (PQ)",
         Some("arib-std-b67") => "HDR (HLG)",
+        Some("bt709") if vc1_limited_default(v) => "SDR · VC-1 range unspecified, assuming limited",
         Some("bt709") => "SDR",
         _ => "Transfer unspecified",
     };
@@ -709,7 +724,7 @@ fn picture(job: &Job, m: &Media, index: usize, path: Option<&Path>) -> Result<u6
     if path.is_some() {
         cmd.args(["-show_data", "-show_data_hash", "sha256"]);
     }
-    input(&mut cmd, &m.file);
+    m.input(&mut cmd);
     let mut size = None;
     let mut bytes = Vec::new();
     let mut hash = String::new();
@@ -765,7 +780,7 @@ fn picture(job: &Job, m: &Media, index: usize, path: Option<&Path>) -> Result<u6
 fn packet(job: &Job, m: &Media, index: usize, path: &Path) -> Result<()> {
     let mut c = tool("ffmpeg");
     c.args(["-n", "-nostdin", "-xerror"]);
-    input(&mut c, &m.file);
+    m.input(&mut c);
     c.args([
         "-map",
         &format!("0:{index}"),
@@ -789,7 +804,7 @@ fn packet(job: &Job, m: &Media, index: usize, path: &Path) -> Result<()> {
 
 // AV1 low-overhead bitstream. Skip payloads by their declared length so
 // compressed picture data can never be mistaken for an HDR metadata OBU.
-fn leb(data: &mut &[u8]) -> Option<usize> {
+pub(crate) fn leb(data: &mut &[u8]) -> Option<usize> {
     let mut n = 0u64;
     for shift in (0..56).step_by(7) {
         let (&v, rest) = data.split_first()?;
@@ -828,7 +843,7 @@ fn zero_cll(mut data: &[u8]) -> Option<bool> {
     Some(found && pictures == 1)
 }
 
-fn frame_key(s: &str, av1: bool) -> Result<[String; 3]> {
+fn frame_values(s: &str, av1: bool) -> Result<BTreeMap<&str, String>> {
     if dynamic(s) || s.contains("interlaced_frame=1") {
         return Err("Dynamic HDR, embedded captions, grain metadata or interlacing detected. Keep the original.".into());
     }
@@ -868,6 +883,10 @@ fn frame_key(s: &str, av1: bool) -> Result<[String; 3]> {
     if !values.contains_key("pts_time") {
         return Err("No frame timestamp.".into());
     }
+    Ok(values)
+}
+fn frame_key(s: &str, av1: bool) -> Result<[String; 3]> {
+    let values = frame_values(s, av1)?;
     let mut groups = [String::new(), String::new(), String::new()];
     for (key, value) in values {
         let index = match key {
@@ -888,17 +907,25 @@ struct Measured {
 
 #[derive(Debug, PartialEq)]
 struct Audit {
+    hdr: crate::mkv::qsv_hdr::StaticHdr,
     frames: u64,
     video: [[u8; 32]; 3],
     other: BTreeMap<usize, [u8; 32]>,
+}
+fn dts_duration<'a>(duration: &'a str, samples: Option<&str>) -> &'a str {
+    match (duration, samples) {
+        ("0.010000" | "0.011000", Some("512")) => "512/48000",
+        _ => duration,
+    }
 }
 fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
     job.status(stage, 0.);
     let mut cmd = tool("ffprobe");
     cmd.args(["-threads", "8"]);
-    cmd.args(["-show_entries","packet=stream_index,pts_time,duration_time,data_hash:frame=stream_index,pts_time,pix_fmt,width,height,color_range,color_space,color_primaries,color_transfer,interlaced_frame:frame_side_data=side_data_type,red_x,red_y,blue_x,blue_y,green_x,green_y,white_point_x,white_point_y,min_luminance,max_luminance,max_content,max_average","-show_data_hash","sha256","-of","compact"]);
-    input(&mut cmd, &m.file);
+    cmd.args(["-show_entries","packet=stream_index,pts_time,duration_time,data_hash:frame=nb_samples,stream_index,pts_time,pix_fmt,width,height,color_range,color_space,color_primaries,color_transfer,interlaced_frame:frame_side_data=side_data_type,red_x,red_y,blue_x,blue_y,green_x,green_y,white_point_x,white_point_y,min_luminance,max_luminance,max_content,max_average","-show_data_hash","sha256","-of","compact"]);
+    m.input(&mut cmd);
     let mut frames = 0u64;
+    let mut hdr = crate::mkv::qsv_hdr::StaticHdr::default();
     let mut first = None;
     let mut last = 0.;
     let mut pictures = vec![0usize; m.streams().len()];
@@ -914,6 +941,8 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
         }
     };
     let mut hashes = BTreeMap::<usize, Sha256>::new();
+    let mut pending_dts = BTreeMap::<usize, (String, String)>::new();
+    let limited = vc1_limited_default(&m.streams()[m.video]);
     job.run(&mut cmd, LONG, |line| {
         if line.is_empty() || line == "subtitle" {
             return Ok(());
@@ -923,6 +952,9 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
             return Err("Unexpected ffprobe record. Please update FFmpeg.".into());
         };
         if line.starts_with("frame|") && i == m.video {
+            if frames == 0 && av1 {
+                hdr = crate::mkv::qsv_hdr::StaticHdr::from_values(&frame_values(line, true)?);
+            }
             // Some VAAPI packets put a zero-valued CLL OBU after the first
             // tile. Only restore both absent fields when the packet proves it.
             if frames == 0
@@ -936,6 +968,7 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
                 packet(job, m, i, &path)?;
                 let raw = fs::read(path).map_err(|e| e.to_string())?;
                 if zero_cll(&raw) == Some(true) {
+                    hdr.light = Some([0; 4]);
                     record_frame(frame_key(
                         &format!("{line}|max_content=0|max_average=0"),
                         av1,
@@ -943,6 +976,11 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
                 } else {
                     record_frame(frame_key(line, av1)?);
                 }
+            } else if limited && field("color_range=") == Some("unknown") {
+                record_frame(frame_key(
+                    &line.replace("|color_range=unknown", "|color_range=tv"),
+                    av1,
+                )?);
             } else {
                 record_frame(frame_key(line, av1)?);
             }
@@ -959,6 +997,14 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
                     .unwrap_or_default();
                 job.status(stage, (t / m.duration) as f32);
             }
+        } else if line.starts_with("frame|") {
+            if let Some((pts, duration)) = pending_dts.remove(&i) {
+                let samples = field("nb_samples=").filter(|_| field("pts_time=") == Some(&pts));
+                hashes
+                    .entry(out_index[i])
+                    .or_default()
+                    .update(dts_duration(&duration, samples));
+            }
         } else if line.starts_with("packet|") && i != m.video {
             let stream = m.streams().get(i).ok_or("Invalid stream number.")?;
             if out_index[i] == usize::MAX {
@@ -971,12 +1017,29 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
                 .filter(|v| v.len() == 64)
                 .ok_or("Missing stream checksum.")?;
             let entry = hashes.entry(out_index[i]).or_default();
-            entry.update(field("pts_time=").ok_or("Missing packet timestamp.")?);
-            entry.update(field("duration_time=").unwrap_or(""));
+            if let Some((_, duration)) = pending_dts.remove(&i) {
+                entry.update(duration);
+            }
+            let pts = field("pts_time=").ok_or("Missing packet timestamp.")?;
+            let duration = field("duration_time=").unwrap_or("");
+            entry.update(pts);
             entry.update(h);
+            if stream["codec_name"] == "dts"
+                && stream["sample_rate"] == "48000"
+                && stream["time_base"] == "1/1000"
+                && pts != "N/A"
+                && matches!(duration, "0.010000" | "0.011000")
+            {
+                pending_dts.insert(i, (pts.to_owned(), duration.to_owned()));
+            } else {
+                entry.update(duration);
+            }
         }
         Ok(())
     })?;
+    for (index, (_, duration)) in pending_dts {
+        hashes.entry(out_index[index]).or_default().update(duration);
+    }
     if frames == 0 {
         return Err("No decodable video frames.".into());
     }
@@ -1011,6 +1074,7 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
         subtitle_tracks,
     });
     Ok(Audit {
+        hdr,
         frames,
         video: video.map(|h| h.finalize().into()),
         other: hashes
@@ -1108,13 +1172,18 @@ pub struct Sample {
 }
 // Stream copy may include the preceding random access point. Verify the first packet
 // against the source at the requested seek, rather than claiming frame-accurate cuts.
-fn first_packet(job: &Job, m: &Media, start: u64) -> Result<(f64, String)> {
+fn first_packet(job: &Job, m: &Media, start: u64, expected: Option<&str>) -> Result<(f64, String)> {
     let mut c = tool("ffprobe");
+    let interval = if expected.is_some() {
+        format!("{}%+17", start.saturating_sub(15))
+    } else {
+        format!("{start}%+#1")
+    };
     c.args([
         "-select_streams",
         &m.video.to_string(),
         "-read_intervals",
-        &format!("{start}%+#1"),
+        &interval,
         "-show_packets",
         "-show_entries",
         "packet=pts_time,flags,data_hash",
@@ -1123,14 +1192,18 @@ fn first_packet(job: &Job, m: &Media, start: u64) -> Result<(f64, String)> {
         "-of",
         "compact",
     ]);
-    input(&mut c, &m.file);
+    m.input(&mut c);
     let mut key = None;
     job.run(&mut c, Duration::from_secs(45), |s| {
         let get = |name: &str| s.split('|').find_map(|part| part.strip_prefix(name));
         if let (Some(t), Some(hash), Some(flags)) =
             (get("pts_time="), get("data_hash=SHA256:"), get("flags="))
         {
-            if flags.contains('K') && hash.len() == 64 {
+            if flags.contains('K') && hash.len() == 64 && expected.is_none_or(|value| hash == value)
+            {
+                if key.is_some() {
+                    return Err("Ambiguous sample keyframe.".into());
+                }
                 key = Some((
                     t.parse::<f64>().map_err(|_| "Invalid keyframe time.")?,
                     hash.to_owned(),
@@ -1160,7 +1233,7 @@ pub fn sample(
     }
     m.unchanged()?;
     job.status("Locating the selected scene", 0.);
-    let (actual_start, hash) = first_packet(job, m, scene.start)?;
+    let (mut actual_start, hash) = first_packet(job, m, scene.start, None)?;
     if !actual_start.is_finite() || (actual_start - scene.start as f64).abs() > 15. {
         return Err("No nearby keyframe. Choose a different start time.".into());
     }
@@ -1178,7 +1251,7 @@ pub fn sample(
     job.status("Copying the original scene and its tracks", 0.);
     let mut c = tool("ffmpeg");
     c.args(["-nostdin", "-n", "-xerror", "-ss", &scene.start.to_string()]);
-    input(&mut c, &m.file);
+    m.input(&mut c);
     m.map_sample(&mut c);
     c.args([
         "-map_chapters",
@@ -1195,7 +1268,17 @@ pub fn sample(
     .arg(&src);
     job.run(&mut c, Duration::from_secs(600), |_| Ok(()))?;
     let clip = analyze(job, &src)?;
-    if clip.len >= 4294967296 || first_packet(job, &clip, 0)?.1 != hash {
+    let clip_hash = first_packet(job, &clip, 0, None)?.1;
+    if clip_hash != hash && m.streams()[m.video]["codec_name"] == "vc1" {
+        actual_start = first_packet(job, m, scene.start, Some(&clip_hash))?.0;
+        if !actual_start.is_finite() || !(0.0..=15.0).contains(&(scene.start as f64 - actual_start))
+        {
+            return Err("No nearby VC-1 keyframe.".into());
+        }
+    } else if clip_hash != hash {
+        return Err("Unexpected starting frame. Try another position.".into());
+    }
+    if clip.len >= 4294967296 {
         return Err("Incomplete excerpt or unexpected starting frame. Choose a shorter scene or another position.".into());
     }
     let start = Instant::now();
@@ -1315,7 +1398,7 @@ pub fn estimate(job: &Job, m: &Media, enc: &Encoder, q: usize, gpu: bool) -> Res
             "-ss",
             &format!("{:.3}", m.duration * point),
         ]);
-        input(&mut c, &m.file);
+        m.input(&mut c);
         m.map_sample(&mut c);
         c.args([
             "-map_chapters",
@@ -1342,6 +1425,14 @@ pub fn estimate(job: &Job, m: &Media, enc: &Encoder, q: usize, gpu: bool) -> Res
         };
         let start = Instant::now();
         encode(&sub, &clip, &dst, enc, q, gpu)?;
+        if sub
+            .checks
+            .lock()
+            .unwrap()
+            .contains_key("cpu_decode_fallback")
+        {
+            job.record("cpu_decode_fallback", true);
+        }
         let bytes = fs::metadata(dst).map_err(|e| e.to_string())?.len();
         measures.push((
             clip.duration,
@@ -1411,9 +1502,45 @@ pub fn encode(
         } else {
             "auto"
         };
-        c.args(["-hwaccel", backend]);
+        let mut use_gpu = true;
+        if cfg!(windows)
+            && enc.codec.ends_with("_qsv")
+            && m.streams()[m.video]["codec_name"] == "vc1"
+        {
+            job.status("Testing Intel VC-1 decoding", 0.);
+            let mut probe = tool("ffmpeg");
+            probe.args([
+                "-nostdin",
+                "-xerror",
+                "-hwaccel",
+                backend,
+                "-hwaccel_output_format",
+                "d3d11",
+            ]);
+            m.input(&mut probe);
+            probe.args([
+                "-map",
+                &format!("0:{}", m.video),
+                "-frames:v",
+                "1",
+                "-f",
+                "null",
+                "-",
+            ]);
+            if job
+                .run(&mut probe, Duration::from_secs(15), |_| Ok(()))
+                .is_err()
+            {
+                job.check()?;
+                job.record("cpu_decode_fallback", true);
+                use_gpu = false;
+            }
+        }
+        if use_gpu {
+            c.args(["-hwaccel", backend]);
+        }
     }
-    input(&mut c, &m.file);
+    m.input(&mut c);
     let mut covers = Vec::new();
     for (i, stream) in m.streams().iter().enumerate() {
         if !m.keeps(i) {
@@ -1457,6 +1584,9 @@ pub fn encode(
         m.streams()[m.video]["pix_fmt"] == "yuv420p10le",
         native,
     );
+    if vc1_limited_default(&m.streams()[m.video]) {
+        c.args(["-color_range:v:0", "tv"]);
+    }
     for (offset, (art, path)) in covers.iter().enumerate() {
         let out = m.output_order().len() - covers.len() + offset;
         c.arg("-attach").arg(path);
@@ -1524,6 +1654,13 @@ pub fn encode(
         })?
     };
     job.record("encode", true);
+    if enc.codec == "av1_qsv" && before.hdr.has_metadata() {
+        job.status("Restoring Intel AV1 static HDR metadata", 0.);
+        before
+            .hdr
+            .restore(&tmp, job)
+            .map_err(|error| error.to_string())?;
+    }
     if native {
         job.record("hardware", true);
     }
@@ -1619,11 +1756,39 @@ mod tests {
         }
     }
     #[test]
+    fn dts_rounding_requires_a_matching_decoded_frame() {
+        assert_eq!(
+            dts_duration("0.010000", Some("512")),
+            dts_duration("0.011000", Some("512"))
+        );
+        for samples in [None, Some("1024")] {
+            assert_ne!(
+                dts_duration("0.010000", samples),
+                dts_duration("0.011000", samples)
+            );
+        }
+        assert_ne!(
+            dts_duration("0.012000", Some("512")),
+            dts_duration("0.011000", Some("512"))
+        );
+    }
+    #[test]
+    fn limited_default_is_specific_to_untagged_bt709_vc1() {
+        let mut video = json!({"codec_name":"vc1","pix_fmt":"yuv420p","color_space":"bt709","color_transfer":"bt709","color_primaries":"bt709"});
+        assert!(vc1_limited_default(&video));
+        video["color_range"] = json!("pc");
+        assert!(!vc1_limited_default(&video));
+        video["color_range"] = json!("unknown");
+        video["codec_name"] = json!("hevc");
+        assert!(!vc1_limited_default(&video));
+    }
+    #[test]
     fn platform_encoders_use_ten_bit_surfaces() {
         for codec in [
             "av1_amf",
             "hevc_amf",
             "av1_nvenc",
+            "av1_qsv",
             "hevc_qsv",
             "hevc_videotoolbox",
         ] {

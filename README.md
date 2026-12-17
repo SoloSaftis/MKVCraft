@@ -181,6 +181,8 @@ New public file types and directories need an explicit entry in `.gitignore`. Re
 
 ## Video Optimizer preview
 
+Intel Quick Sync AV1 restores static HDR values in the temporary MKV before verifying the decoded frames. On Windows, if Intel VC-1 decoding fails its startup check, the CPU decodes the source and Quick Sync still encodes it. For 8-bit BT.709 VC-1 with no range tag, the optimizer assumes limited range and shows that assumption in the source summary. FFmpeg generates missing VC-1 presentation timestamps before timing verification.
+
 Choose **Video Optimizer** on the top menu or start the app with `--video-optimizer`. Its window runs independently. You can minimize it or close the main app. Cancel an active job before closing the optimizer.
 
 ### Requirements

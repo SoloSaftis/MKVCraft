@@ -593,7 +593,9 @@ impl Window {
                         (plan, p.muted)
                     };
                     if let Some(enc) = self.encoders.get(self.encoder) {
-                        if self.gpu_decode && !enc.codec.starts_with("lib") {
+                        if checks.contains_key("cpu_decode_fallback") {
+                            row("Video decoding", "CPU fallback", p.muted);
+                        } else if self.gpu_decode && !enc.codec.starts_with("lib") {
                             let (status, color) = if enc.device.is_some() {
                                 check("hardware", "Requested")
                             } else {

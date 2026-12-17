@@ -3,6 +3,8 @@
 
 #[path = "intro.rs"]
 pub mod intro;
+#[path = "qsv_hdr.rs"]
+pub(crate) mod qsv_hdr;
 use crate::codecs::{Kind, TrackInit};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Seek, SeekFrom, Write};
