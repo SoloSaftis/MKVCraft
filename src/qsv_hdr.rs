@@ -10,7 +10,7 @@ use std::{
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Unexpected Intel AV1 or Matroska structure. Output discarded.",
+        "Unexpected AV1 or Matroska structure. Output discarded.",
     )
 }
 
@@ -231,6 +231,21 @@ fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svt_reserved_light_slot_preserves_explicit_zero_and_picture() {
+        let hdr = StaticHdr {
+            light: Some([0; 4]),
+            ..Default::default()
+        };
+        let mut data = [0x2a, 6, 1, 0, 1, 0, 1, 0x80, 0x32, 2, 0xaa, 0xbb];
+        let mut absent = data;
+        assert!(!StaticHdr::default().update_obus(&mut absent).unwrap());
+        assert_eq!(data, absent);
+        assert!(hdr.update_obus(&mut data).unwrap());
+        assert_eq!(data, [0x2a, 6, 1, 0, 0, 0, 0, 0x80, 0x32, 2, 0xaa, 0xbb]);
+        assert!(!hdr.update_obus(&mut data).unwrap());
+    }
 
     #[test]
     fn restore_static_obus_without_touching_picture_bytes() {

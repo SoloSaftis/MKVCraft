@@ -183,6 +183,8 @@ New public file types and directories need an explicit entry in `.gitignore`. Re
 
 Intel Quick Sync AV1 restores static HDR values in the temporary MKV before verifying the decoded frames. On Windows, if Intel VC-1 decoding fails its startup check, the CPU decodes the source and Quick Sync still encodes it. For 8-bit BT.709 VC-1 with no range tag, the optimizer assumes limited range and shows that assumption in the source summary. FFmpeg generates missing VC-1 presentation timestamps before timing verification. Intel HEVC Quick Sync disables B-frames to prevent out-of-order decode timestamps across timing gaps. This can increase file size, so compare a sample first.
 
+On Linux, the optimizer checks whether VAAPI can decode VC-1 on the selected GPU. If the check fails, the CPU decodes the video and the GPU still encodes it. Look for **CPU fallback** in the results. With SVT-AV1, explicit zero values for both HDR light levels are preserved in the output and checked against the source.
+
 Choose **Video Optimizer** on the top menu or start the app with `--video-optimizer`. Its window runs independently. You can minimize it or close the main app. Cancel an active job before closing the optimizer.
 
 ### Requirements

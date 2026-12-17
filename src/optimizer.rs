@@ -1508,10 +1508,45 @@ pub fn encode(
         "-copyts",
     ]);
     enc.setup(&mut c);
-    let native = gpu_decode && enc.device.is_some();
+    let mut native = gpu_decode && enc.device.is_some();
+    if native && m.streams()[m.video]["codec_name"] == "vc1" {
+        // A VAAPI encoder does not imply VC-1 decode support. A null sink
+        // alone also accepts software frames after a failed driver setup.
+        job.status("Testing VAAPI VC-1 decoding", 0.);
+        let mut probe = tool("ffmpeg");
+        enc.setup(&mut probe);
+        probe.args([
+            "-nostdin",
+            "-xerror",
+            "-hwaccel",
+            "vaapi",
+            "-hwaccel_output_format",
+            "vaapi",
+        ]);
+        m.input(&mut probe);
+        probe.args([
+            "-map",
+            &format!("0:{}", m.video),
+            "-frames:v",
+            "1",
+            "-vf",
+            "hwdownload,format=nv12",
+            "-f",
+            "null",
+            "-",
+        ]);
+        if job
+            .run(&mut probe, Duration::from_secs(15), |_| Ok(()))
+            .is_err()
+        {
+            job.check()?;
+            job.record("cpu_decode_fallback", true);
+            native = false;
+        }
+    }
     if native {
         c.args(["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi"]);
-    } else if gpu_decode && !enc.codec.starts_with("lib") {
+    } else if gpu_decode && enc.device.is_none() && !enc.codec.starts_with("lib") {
         let backend = if enc.codec == "hevc_videotoolbox" {
             "videotoolbox"
         } else if cfg!(windows) {
@@ -1601,6 +1636,14 @@ pub fn encode(
         m.streams()[m.video]["pix_fmt"] == "yuv420p10le",
         native,
     );
+    // SVT omits the CLL OBU for an explicit 0/0. Reserve its fixed-size
+    // slot only in the private staging file, then restore the source bytes
+    // before the normal per-frame audit and atomic publication.
+    let reserve_light =
+        enc.codec == "libsvtav1" && before.as_ref().is_some_and(|a| a.hdr.light == Some([0; 4]));
+    if reserve_light {
+        c.args(["-svtav1-params", "content-light=1,1"]);
+    }
     if vc1_limited_default(&m.streams()[m.video]) {
         c.args(["-color_range:v:0", "tv"]);
     }
@@ -1671,8 +1714,8 @@ pub fn encode(
         })?
     };
     job.record("encode", true);
-    if enc.codec == "av1_qsv" && before.hdr.has_metadata() {
-        job.status("Restoring Intel AV1 static HDR metadata", 0.);
+    if reserve_light || (enc.codec == "av1_qsv" && before.hdr.has_metadata()) {
+        job.status("Restoring AV1 static HDR metadata", 0.);
         before
             .hdr
             .restore(&tmp, job)
