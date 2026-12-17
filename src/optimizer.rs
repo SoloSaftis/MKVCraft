@@ -582,7 +582,22 @@ fn vc1_limited_default(video: &Value) -> bool {
         && unknown("color_range")
         && (tags.iter().all(|key| video[*key] == "bt709") || tags.iter().all(|key| unknown(key)))
 }
+fn full_vc1_x265(video: &Value, encoder: &str) -> bool {
+    encoder == "libx265"
+        && video["codec_name"] == "vc1"
+        && video["pix_fmt"] == "yuv420p"
+        && video["color_range"] == "pc"
+}
+
+fn full_hevc_alias(video: &Value) -> bool {
+    video["codec_name"] == "hevc" && video["pix_fmt"] == "yuvj420p" && video["color_range"] == "pc"
+}
+
 pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
+    inspect_media(job, path, false)
+}
+
+fn inspect_media(job: &Job, path: &Path, full_x265_output: bool) -> Result<Media> {
     let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !m.is_file()
         || !path
@@ -627,7 +642,9 @@ pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
         || v["disposition"]["attached_pic"] == 1
     {
         blocked=Some("Possible dynamic HDR, grain metadata, captions or multiple video layers. Keep the original MKV.".into());
-    } else if !matches!(v["pix_fmt"].as_str(), Some("yuv420p" | "yuv420p10le")) {
+    } else if !(matches!(v["pix_fmt"].as_str(), Some("yuv420p" | "yuv420p10le"))
+        || (full_x265_output && full_hevc_alias(v)))
+    {
         blocked =
             Some("Only 8-bit and 10-bit 4:2:0 sources are supported. Keep this original.".into());
     }
@@ -907,7 +924,21 @@ fn frame_values(s: &str, av1: bool) -> Result<BTreeMap<&str, String>> {
     Ok(values)
 }
 fn frame_key(s: &str, av1: bool) -> Result<[String; 3]> {
-    let values = frame_values(s, av1)?;
+    checked_frame_key(s, av1, false)
+}
+
+fn checked_frame_key(s: &str, av1: bool, full_hevc: bool) -> Result<[String; 3]> {
+    let mut values = frame_values(s, av1)?;
+    // FFmpeg can label decoded full-range HEVC as yuvj420p. Only the
+    // storage layout is equivalent. Keep range in the separate colour hash.
+    if full_hevc {
+        if !values.get("color_range").is_some_and(|v| v == "pc") {
+            return Err("Inconsistent full-range frame metadata.".into());
+        }
+        if values.get("pix_fmt").is_some_and(|v| v == "yuvj420p") {
+            values.insert("pix_fmt", "yuv420p".into());
+        }
+    }
     let mut groups = [String::new(), String::new(), String::new()];
     for (key, value) in values {
         let index = match key {
@@ -964,6 +995,7 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
     let mut hashes = BTreeMap::<usize, Sha256>::new();
     let mut pending_dts = BTreeMap::<usize, (String, String)>::new();
     let limited = vc1_limited_default(&m.streams()[m.video]);
+    let alias = full_hevc_alias(&m.streams()[m.video]);
     job.run(&mut cmd, LONG, |line| {
         if line.is_empty() || line == "subtitle" {
             return Ok(());
@@ -997,6 +1029,8 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
                 } else {
                     record_frame(frame_key(line, av1)?);
                 }
+            } else if alias {
+                record_frame(checked_frame_key(line, av1, true)?);
             } else if limited && field("color_range=") == Some("unknown") {
                 record_frame(frame_key(
                     &line.replace("|color_range=unknown", "|color_range=tv"),
@@ -1648,7 +1682,10 @@ pub fn encode(
     if reserve_light {
         c.args(["-svtav1-params", "content-light=1,1"]);
     }
-    if vc1_limited_default(&m.streams()[m.video]) {
+    let full_x265 = full_vc1_x265(&m.streams()[m.video], enc.codec);
+    if full_x265 {
+        c.args(["-color_range:v:0", "pc"]);
+    } else if vc1_limited_default(&m.streams()[m.video]) {
         c.args(["-color_range:v:0", "tv"]);
     }
     for (offset, (art, path)) in covers.iter().enumerate() {
@@ -1729,7 +1766,11 @@ pub fn encode(
         job.record("hardware", true);
     }
     job.status("Checking output metadata", 0.);
-    let output = analyze(job, &tmp)?;
+    let output = inspect_media(job, &tmp, full_x265)?;
+    if full_x265 && output.streams()[output.video]["color_range"] != "pc" {
+        job.record("hdr", false);
+        return Err("The VC-1 video lost its full range. Output discarded.".into());
+    }
     let layout = output.layout() == m.layout();
     job.record("layout", layout);
     if output.blocked.is_some()
@@ -1835,6 +1876,52 @@ mod tests {
             dts_duration("0.012000", Some("512")),
             dts_duration("0.011000", Some("512"))
         );
+    }
+    #[test]
+    fn x265_full_range_requires_explicit_stream_and_frame_signals() {
+        let mut src = json!({"codec_name":"vc1","pix_fmt":"yuv420p","color_range":"pc"});
+        assert!(full_vc1_x265(&src, "libx265"));
+        assert!(!full_vc1_x265(&src, "hevc_vaapi"));
+        let mut dst = json!({"codec_name":"hevc","pix_fmt":"yuvj420p","color_range":"pc"});
+        assert!(full_hevc_alias(&dst));
+        let base = frame_key("frame|pts_time=0|pix_fmt=yuv420p|color_range=pc", false).unwrap();
+        let alias = "frame|pts_time=0|pix_fmt=yuvj420p";
+        assert_eq!(
+            base,
+            checked_frame_key(&format!("{alias}|color_range=pc"), false, true).unwrap()
+        );
+        assert_ne!(
+            base,
+            frame_key(&format!("{alias}|color_range=pc"), false).unwrap()
+        );
+        assert!(checked_frame_key(alias, false, true).is_err());
+        for range in ["tv", "unknown"] {
+            src["color_range"] = json!(range);
+            dst["color_range"] = json!(range);
+            assert!(!full_vc1_x265(&src, "libx265"));
+            assert!(!full_hevc_alias(&dst));
+            assert!(
+                checked_frame_key(&format!("{alias}|color_range={range}"), false, true).is_err()
+            );
+            assert_ne!(
+                base[2],
+                frame_key(
+                    &format!("frame|pts_time=0|pix_fmt=yuv420p|color_range={range}"),
+                    false
+                )
+                .unwrap()[2]
+            );
+        }
+        for fmt in ["yuv420p10le", "yuvj422p"] {
+            assert_ne!(
+                base[1],
+                frame_key(
+                    &format!("frame|pts_time=0|pix_fmt={fmt}|color_range=pc"),
+                    false
+                )
+                .unwrap()[1]
+            );
+        }
     }
     #[test]
     fn vc1_missing_colour_only_defaults_the_range() {
