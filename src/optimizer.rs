@@ -572,12 +572,15 @@ impl Media {
     }
 }
 fn vc1_limited_default(video: &Value) -> bool {
+    // VC-1 decodes to YUV samples even when the stream omits its colour
+    // description. Supply only the missing video range. Never infer a matrix
+    // from dimensions or normalize a partially specified profile.
+    let unknown = |key: &str| video[key].is_null() || video[key] == "unknown";
+    let tags = ["color_transfer", "color_space", "color_primaries"];
     video["codec_name"] == "vc1"
         && video["pix_fmt"] == "yuv420p"
-        && video["color_transfer"] == "bt709"
-        && video["color_space"] == "bt709"
-        && video["color_primaries"] == "bt709"
-        && matches!(video["color_range"].as_str(), None | Some("unknown"))
+        && unknown("color_range")
+        && (tags.iter().all(|key| video[*key] == "bt709") || tags.iter().all(|key| unknown(key)))
 }
 pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
     let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
@@ -666,6 +669,7 @@ pub fn analyze(job: &Job, path: &Path) -> Result<Media> {
         Some("smpte2084") => "HDR (PQ)",
         Some("arib-std-b67") => "HDR (HLG)",
         Some("bt709") if vc1_limited_default(v) => "SDR · VC-1 range unspecified, assuming limited",
+        _ if vc1_limited_default(v) => "Colour unspecified · assuming limited VC-1 range",
         Some("bt709") => "SDR",
         _ => "Transfer unspecified",
     };
@@ -1833,7 +1837,35 @@ mod tests {
         );
     }
     #[test]
-    fn limited_default_is_specific_to_untagged_bt709_vc1() {
+    fn vc1_missing_colour_only_defaults_the_range() {
+        let mut v = json!({"codec_name":"vc1","pix_fmt":"yuv420p"});
+        assert!(vc1_limited_default(&v));
+        for key in [
+            "color_range",
+            "color_space",
+            "color_transfer",
+            "color_primaries",
+        ] {
+            v[key] = json!("unknown");
+        }
+        assert!(vc1_limited_default(&v));
+        for (key, value) in [
+            ("codec_name", "h264"),
+            ("pix_fmt", "yuv420p10le"),
+            ("color_range", "pc"),
+            ("color_range", "tv"),
+            ("color_transfer", "smpte2084"),
+            ("color_transfer", "arib-std-b67"),
+            ("color_space", "bt709"),
+            ("color_primaries", "bt709"),
+        ] {
+            let mut other = v.clone();
+            other[key] = json!(value);
+            assert!(!vc1_limited_default(&other), "{key}={value}");
+        }
+    }
+    #[test]
+    fn limited_default_for_bt709_vc1() {
         let mut video = json!({"codec_name":"vc1","pix_fmt":"yuv420p","color_space":"bt709","color_transfer":"bt709","color_primaries":"bt709"});
         assert!(vc1_limited_default(&video));
         video["color_range"] = json!("pc");
