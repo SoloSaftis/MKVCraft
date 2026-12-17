@@ -970,6 +970,12 @@ fn dts_duration<'a>(duration: &'a str, samples: Option<&str>) -> &'a str {
         _ => duration,
     }
 }
+fn empty_probe_record(line: &str) -> bool {
+    // Some ffprobe builds append a separator to an empty decoded subtitle
+    // record. The packet records still carry the timestamps and hashes.
+    matches!(line, "" | "subtitle" | "subtitle|")
+}
+
 fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
     job.status(stage, 0.);
     let mut cmd = tool("ffprobe");
@@ -997,7 +1003,7 @@ fn scan(job: &Job, m: &Media, stage: &str, av1: bool) -> Result<Audit> {
     let limited = vc1_limited_default(&m.streams()[m.video]);
     let alias = full_hevc_alias(&m.streams()[m.video]);
     job.run(&mut cmd, LONG, |line| {
-        if line.is_empty() || line == "subtitle" {
+        if empty_probe_record(line) {
             return Ok(());
         }
         let field = |key: &str| line.split('|').find_map(|v| v.strip_prefix(key));
@@ -1876,6 +1882,21 @@ mod tests {
             dts_duration("0.012000", Some("512")),
             dts_duration("0.011000", Some("512"))
         );
+    }
+    #[test]
+    fn only_empty_subtitle_markers_and_blank_lines_are_skipped() {
+        for line in ["", "subtitle", "subtitle|"] {
+            assert!(empty_probe_record(line));
+        }
+        for line in [
+            "subtitle||",
+            "subtitle|stream_index=2",
+            "subtitle|unexpected",
+            "packet|stream_index=2|pts_time=1.000000|data_hash=SHA256:bad",
+            "frame|stream_index=0",
+        ] {
+            assert!(!empty_probe_record(line), "{line}");
+        }
     }
     #[test]
     fn x265_full_range_requires_explicit_stream_and_frame_signals() {
