@@ -1,6 +1,6 @@
 # <img src="packaging/mkvcraft.png" width="42" alt=""> MKVCraft
 
-[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.17) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
+[Linux downloads](#linux-installation) · [Windows downloads](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.18) · [Disc keys and KEYDB.cfg](docs/keys/README.md) · [AI chat](#ai-chat) · [Connect an AI client](#connect-an-ai-client) · [Firmware checks](#firmware)
 
 MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images. It uses the title and cover stored on the disc when available.
 
@@ -103,19 +103,19 @@ Firmware writes require the desktop safety checks and manual confirmation. There
 
 ## Linux installation
 
-Download one [MKVCraft 0.4.17 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.17) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
+Download one [MKVCraft 0.4.18 Linux release](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.18) package for an **x86-64** desktop with glibc 2.35 or newer. The app supports native Wayland and X11. Use a working graphics driver and a desktop portal for file dialogs.
 
 | Distribution | Download | Install from the download directory |
 | --- | --- | --- |
-| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.17/mkvcraft_0.4.17-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.17-1_amd64.deb` |
-| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.17/mkvcraft-0.4.17-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.17-1.x86_64.rpm` |
-| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.17/mkvcraft-0.4.17-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.17-1-x86_64.pkg.tar.zst` |
+| Ubuntu, Debian | [DEB](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.18/mkvcraft_0.4.18-1_amd64.deb) | `sudo apt install ./mkvcraft_0.4.18-1_amd64.deb` |
+| Fedora | [RPM](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.18/mkvcraft-0.4.18-1.x86_64.rpm) | `sudo dnf install ./mkvcraft-0.4.18-1.x86_64.rpm` |
+| Arch Linux, CachyOS | [Arch package](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.18/mkvcraft-0.4.18-1-x86_64.pkg.tar.zst) | `sudo pacman -U ./mkvcraft-0.4.18-1-x86_64.pkg.tar.zst` |
 
-The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.17/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
+The packages are unsigned. Before installing, download [SHA256SUMS.txt](https://github.com/SoloSaftis/MKVCraft/releases/download/v0.4.18/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing --check SHA256SUMS.txt`. Confirm **OK** for the exact package you chose. See [download verification](docs/DOWNLOADS.md#verify-your-download).
 
 Launch **MKVCraft** from the application menu in your regular account. The program looks for optical drives such as /dev/sr0. Select **Open disc** to read a mounted disc or use direct UDF access. If permission is denied, mount the disc in your file manager and choose **Open disc folder**. Unmount it before ejecting it. You can remove the package named **mkvcraft** with the same package manager.
 
-Linux includes native DriveCraft file checks and the SG_IO backend. Version 0.4.3 introduced [live LibreDrive reporting on Linux](docs/LINUX.md#live-libredrive-verification) with a separately installed native MakeMKV 2.1.0 diagnostic. For a 2.1.0 diagnostic crash, see the [optional 2.0.0 helper](docs/LINUX.md#if-the-210-linux-diagnostic-crashes) tested on a physical drive. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
+Linux includes native DriveCraft file checks and the SG_IO backend. Version 0.4.3 introduced [live LibreDrive reporting on Linux](docs/LINUX.md#live-libredrive-verification) with a separately installed native MakeMKV 2.1.0 diagnostic. From 0.4.18 the packages include the publisher's unmodified MakeMKV 2.0.0 Linux archive. If the 2.1.0 diagnostic crashes, MKVCraft installs the [verified 2.0.0 helper](docs/LINUX.md#if-the-210-linux-diagnostic-crashes) from it for your account. Check graphics, file dialogs and drive access on your own computer. For a per-user install from transferred folders, follow the [Linux handover](docs/LINUX.md).
 
 ## Firmware
 

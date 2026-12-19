@@ -66,6 +66,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn("Payload SHA256 digest: OK", result.stdout)
 
     def test_requires_explicit_version(self):
+        self.setup_app("--edition", "public", "--v0417", error="0.4.17")
         self.setup_app("--edition", "public", "--v048", error="0.4.8")
         self.setup_app("--edition", "public", "--v047", error="0.4.7")
         self.setup_app("--edition", "public", "--v046", error="0.4.6")

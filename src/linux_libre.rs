@@ -17,10 +17,32 @@ const SIZE: u64 = 8_131_120;
 const INSTALL: &str = "Install native MakeMKV 2.1.0 for Linux x86-64 with its libraries. No verified makemkvcon was found in /usr/bin or /usr/local/bin.";
 
 // The 2.1.0 helper can crash while enumerating optical drives even though
-// its version probe succeeds. The optional 2.0.0 diagnostic is never bundled.
+// its version probe succeeds. Packages may ship the publisher's unmodified 2.0.0
+// archive. Only the pinned executable inside the pinned archive is ever used.
 const COMPAT_HASH: &str = "ed3d4c7249fe282593ca50a72fabe146689c20f9903f6cbe78a213bdc47f08e8";
 const COMPAT_SIZE: u64 = 8_129_040;
 const ARCHIVE_HASH: &str = "f1265e74875a186efdfbbbec7459a64e969033515e53cbc4d805f0a374f0a124";
+const ARCHIVE_NAME: &str = "makemkv-bin-2.0.0.tar.gz";
+
+/// The original archive beside the executable or in the package data folder.
+fn bundled_archive() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?;
+    [
+        dir.join(ARCHIVE_NAME),
+        dir.join("../share/mkvcraft").join(ARCHIVE_NAME),
+        dir.join("../share/mkvcraft-personal").join(ARCHIVE_NAME),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+pub fn install_bundled() -> Result<(), String> {
+    install_compat(&bundled_archive().ok_or(
+        "This installation has no bundled MakeMKV 2.0.0 archive. Pass the original Linux archive.",
+    )?)
+}
+
 fn compat_path() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -198,11 +220,23 @@ fn verify_device(d: &Drive) -> Result<(), String> {
 
 pub fn libre(d: &Drive) -> Result<firmware::Libre, String> {
     verify_device(d)?;
-    let (file, selected) = helper()?;
-    let raw = firmware::read_command(device_command(&file, &d.letter)?, 15).map_err(|e| {
-        if selected=="2.1.0" && e.contains("SIGSEGV"){
-            "MakeMKV 2.1.0 crashed during the read-only query. Install the verified 2.0.0 diagnostic with --install-libredrive-helper and the original Linux archive. See docs/LINUX.md.".to_string()
-        }else{format!("MakeMKV {selected} drive check failed. {e}")}
+    let (mut file, mut selected) = helper()?;
+    let mut result = firmware::read_command(device_command(&file, &d.letter)?, 15);
+    // Fall back once to the bundled 2.0.0 diagnostic when the package includes it.
+    if selected == "2.1.0"
+        && result.as_ref().is_err_and(|e| e.contains("SIGSEGV"))
+        && install_bundled().is_ok()
+    {
+        verify_device(d)?;
+        (file, selected) = helper()?;
+        result = firmware::read_command(device_command(&file, &d.letter)?, 15);
+    }
+    let raw = result.map_err(|e| {
+        if selected == "2.1.0" && e.contains("SIGSEGV") {
+            "MakeMKV 2.1.0 crashed during the read-only query. Run --install-libredrive-helper to install the verified 2.0.0 diagnostic. Add the path to the original Linux archive if this installation has none. See docs/LINUX.md.".to_string()
+        } else {
+            format!("MakeMKV {selected} drive check failed. {e}")
+        }
     })?;
     verify_device(d)?;
     match parse(&raw, &d.info.firmware) {
@@ -235,6 +269,9 @@ mod tests {
         let f = tempfile::NamedTempFile::new().unwrap();
         assert!(compat_file(f.path()).is_none());
         assert!(compat_file(Path::new("/usr/bin/true")).is_none());
+        // Test binaries have no packaged archive beside them.
+        assert!(bundled_archive().is_none());
+        assert!(install_bundled().is_err());
     }
     #[test]
     fn firmware_name_does_not_replace_model_or_revision() {

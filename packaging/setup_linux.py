@@ -16,10 +16,13 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 LOCAL = PROJECT.parent / "MKVCraft-internal" / "Local"
 EDITIONS = {
-    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.17"),
-    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.17"),
+    "public": (PROJECT / "installers/Linux", "mkvcraft", "0.4.18"),
+    "personal": (LOCAL / "My Versions/Linux", "mkvcraft-personal", "0.4.18"),
 }
 MIB = 1024 * 1024
+# The publisher's unmodified MakeMKV 2.0.0 Linux archive. Optional in a package.
+HELPER = "makemkv-bin-2.0.0.tar.gz"
+HELPER_SHA = "f1265e74875a186efdfbbbec7459a64e969033515e53cbc4d805f0a374f0a124"
 
 
 def require(condition, message):
@@ -55,8 +58,10 @@ def check_library():
     print(f"Checked {len(seen)} files against the local index.")
 
 
-def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v042=False, v043=False, v044=False, v045=False, v046=False, v047=False, v048=False):
+def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v042=False, v043=False, v044=False, v045=False, v046=False, v047=False, v048=False, v0417=False):
     folder, name, version = EDITIONS[edition]
+    if v0417:
+        version = "0.4.17"
     if v048:
         version = "0.4.8"
     if v047:
@@ -98,6 +103,7 @@ def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v04
     wanted = {binary, icon, desktop, f"share/icons/hicolor/scalable/apps/{name}.svg",
               f"share/doc/{name}/README.md",
               f"share/licenses/{name}/THIRD-PARTY.txt", f"share/licenses/{name}/catalog.txt"}
+    helper = f"share/{name}/{HELPER}"
     found = set()
     with tempfile.TemporaryFile(dir=stage) as payload:
         subprocess.run(["ar", "p", copy, "data.tar.gz"], stdout=payload, timeout=60, check=True)
@@ -107,8 +113,9 @@ def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v04
                 if member.isdir():
                     continue
                 rel = member.name.removeprefix("usr/")
-                require(member.name == "usr/" + rel and rel in wanted and rel not in found
-                        and member.isfile() and 0 < member.size <= (256 if rel == binary else 8) * MIB,
+                limit = 256 if rel == binary else 32 if rel == helper else 8
+                require(member.name == "usr/" + rel and rel in wanted | {helper} and rel not in found
+                        and member.isfile() and 0 < member.size <= limit * MIB,
                         f"Unexpected payload in {filename}")
                 found.add(rel)
                 target = stage / rel
@@ -116,7 +123,9 @@ def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v04
                 with archive.extractfile(member) as source, target.open("xb") as output:
                     shutil.copyfileobj(source, output)
                 target.chmod(0o700 if rel == binary else 0o600)
-    require(found == wanted, f"Incomplete payload in {filename}")
+    require(found - {helper} == wanted, f"Incomplete payload in {filename}")
+    require(helper not in found or digest(stage / helper) == HELPER_SHA,
+            f"Unexpected MakeMKV archive in {filename}")
     launcher = stage / desktop
     lines = launcher.read_text(encoding="utf-8").splitlines()
     for field, rel in (("Exec", binary), ("TryExec", binary), ("Icon", icon)):
@@ -125,7 +134,7 @@ def unpack(edition, stage, prefix, legacy=False, previous=False, v041=False, v04
         path = prefix / rel
         lines[lines.index(original)] = f'{field}="{path}"' if field == "Exec" else f"{field}={path}"
     launcher.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return sorted(wanted)
+    return sorted(found)
 
 
 def smoke_test(edition, stage):
@@ -171,6 +180,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edition", choices=["both", *EDITIONS], default="both")
     versions = parser.add_mutually_exclusive_group()
+    versions.add_argument("--v0417", action="store_true", help="use the 0.4.17 packages")
     versions.add_argument("--v048", action="store_true", help="use the 0.4.8 packages")
     versions.add_argument("--v047", action="store_true", help="use the 0.4.7 packages")
     versions.add_argument("--v046", action="store_true", help="use the 0.4.6 packages")
@@ -210,7 +220,7 @@ def main():
         stage = Path(folder)
         files = []
         for edition in editions:
-            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous, args.v041, args.v042, args.v043, args.v044, args.v045, args.v046, args.v047, args.v048))
+            files.extend(unpack(edition, stage, prefix, args.legacy, args.previous, args.v041, args.v042, args.v043, args.v044, args.v045, args.v046, args.v047, args.v048, args.v0417))
         for edition in editions:
             smoke_test(edition, stage)
             if not (args.legacy or args.previous):

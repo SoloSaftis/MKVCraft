@@ -26,6 +26,10 @@ REL = VERSION + "-" + PKGREL
 DESCRIPTION = "Back up Blu-ray discs and save selected titles as MKV files"
 MAINTAINER = "MKVCraft project <builder@localhost>"
 BIN = "usr/bin/mkvcraft"
+# The publisher's unmodified MakeMKV 2.0.0 Linux archive. Its licence allows
+# redistribution in original form. Keep the download out of Git.
+HELPER = PACK / "vendor" / "makemkv-bin-2.0.0.tar.gz"
+HELPER_SHA = "f1265e74875a186efdfbbbec7459a64e969033515e53cbc4d805f0a374f0a124"
 
 
 def zstandard(data):
@@ -219,6 +223,9 @@ def package(exe):
             or b"/lib64/ld-linux-x86-64.so.2\0" not in binary):
         raise SystemExit("Expected a dynamically linked Linux x86-64 executable.")
     stamp = int(os.environ.get("SOURCE_DATE_EPOCH", exe.stat().st_mtime))
+    if not HELPER.is_file() or sha(HELPER.read_bytes()) != HELPER_SHA:
+        raise SystemExit(f"Place the original {HELPER.name} from "
+                         "https://download.makemkv.com/download/old/ in packaging/vendor.")
     files = {
         BIN: (binary, 0o755),
         "usr/share/applications/mkvcraft.desktop": ((PACK/"mkvcraft.desktop").read_bytes(), 0o644),
@@ -226,7 +233,8 @@ def package(exe):
         "usr/share/icons/hicolor/256x256/apps/mkvcraft.png": ((PACK/"mkvcraft.png").read_bytes(), 0o644),
         "usr/share/icons/hicolor/scalable/apps/mkvcraft.svg": ((PACK/"mkvcraft.svg").read_bytes(), 0o644),
         "usr/share/licenses/mkvcraft/THIRD-PARTY.txt": ((ROOT/"THIRD-PARTY.txt").read_bytes(), 0o644),
-        "usr/share/licenses/mkvcraft/catalog.txt": ((ROOT/"firmware/LICENSE.txt").read_bytes(), 0o644)
+        "usr/share/licenses/mkvcraft/catalog.txt": ((ROOT/"firmware/LICENSE.txt").read_bytes(), 0o644),
+        f"usr/share/mkvcraft/{HELPER.name}": (HELPER.read_bytes(), 0o644)
     }
     output = ROOT / "installers" / "Linux"
     output.mkdir(exist_ok=True, parents=True)
