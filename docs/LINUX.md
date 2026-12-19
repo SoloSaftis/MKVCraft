@@ -1,6 +1,6 @@
 # Set up MKVCraft on a Linux PC
 
-**For educational purposes only.** This guide covers the public and local Personal 0.4.17 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) and an optional [live LibreDrive check](#live-libredrive-verification). Production writes are locked. See the [experimental Linux exception for Pioneer 1.01 → 1.05](DRIVECRAFT.md).
+**For educational purposes only.** This guide covers the public and local Personal 0.4.18 builds. Personal adds an offline inventory and reviewed packages. Both editions enforce the same device checks. Linux includes the [native DriveCraft engine](DRIVECRAFT.md) and an optional [live LibreDrive check](#live-libredrive-verification). Production writes are locked. See the [experimental Linux exception for Pioneer 1.01 → 1.05](DRIVECRAFT.md).
 
 ## Paste this into Codex
 
@@ -18,15 +18,15 @@ your-folder/
 │   ├── AGENTS.md
 │   ├── docs/
 │   ├── packaging/setup_linux.py
-│   └── installers/Linux/0.4.17/
-│       ├── mkvcraft_0.4.17-1_amd64.deb
+│   └── installers/Linux/0.4.18/
+│       ├── mkvcraft_0.4.18-1_amd64.deb
 │       └── SHA256SUMS
 └── MKVCraft-internal/
     ├── AGENTS.md
     ├── HANDOVER.md
     └── Local/
-        ├── My Versions/Linux/0.4.17/
-        │   ├── mkvcraft-personal_0.4.17-1_amd64.deb
+        ├── My Versions/Linux/0.4.18/
+        │   ├── mkvcraft-personal_0.4.18-1_amd64.deb
         │   └── SHA256SUMS
         ├── Development/              (for rebuilding Personal)
         └── Firmware/                 (for rebuilding or verifying the archive)
@@ -56,13 +56,13 @@ For a full transfer add `--verify-library` to the check command. This hashes eve
 
 The [setup script](../packaging/setup_linux.py) reads the fixed DEB payloads on compatible distributions, checks SHA-256 and runs offline diagnostics before installation. No package scripts run. Files go under `~/.local`, without sudo. An identical re-run leaves installed files alone. A conflicting file stops installation. Use one installation method per edition. For system packages follow the [distribution guide](../README.md#linux-installation) with the matching package name.
 
-The current setup also runs a full read of each staged executable to check the benchmark engine. This never opens a drive. Use the current DEB for the per-user method even on Fedora and Arch. For native system installs use the RPM on Fedora or the Arch package on CachyOS. Use the matching 0.4.17 package from each edition and allow the package manager to resolve current distribution dependencies. Avoid mixing system and per-user installations.
+The current setup also runs a full read of each staged executable to check the benchmark engine. This never opens a drive. Use the current DEB for the per-user method even on Fedora and Arch. For native system installs use the RPM on Fedora or the Arch package on CachyOS. Use the matching 0.4.18 package from each edition and allow the package manager to resolve current distribution dependencies. Avoid mixing system and per-user installations.
 
-For rollback, close both apps, follow the removal instructions below and restore the 0.4.8 packages from a separate backup with their original manifests. Add `--v048` to both check and install commands.
+For rollback, close both apps, follow the removal instructions below and restore the 0.4.17 packages from a separate backup with their original manifests. Add `--v0417` to both check and install commands. Use `--v048` for 0.4.8.
 
 ## Live LibreDrive verification
 
-Version 0.4.3 and later support live status checks. Version 0.4.8 adds a separately installed compatibility helper tested on a physical drive. Version 0.4.2 only checks the catalogue. Both checks are read-only. Never use a model name or a catalogue match as proof that LibreDrive is enabled.
+Version 0.4.3 and later support live status checks. Version 0.4.8 adds a compatibility helper tested on a physical drive. From 0.4.18 the packages include the publisher's unmodified archive for it. Version 0.4.2 only checks the catalogue. Both checks are read-only. Never use a model name or a catalogue match as proof that LibreDrive is enabled.
 
 1. Install the native x86-64 [MakeMKV Linux release](https://forum.makemkv.com/forum/viewtopic.php?f=3&t=224) with its shared libraries, subject to the publisher's terms. Use the original **2.1.0 binary**. The publisher may specify a different version for the open-source libraries. A Flatpak alone, a wrapper script or a modified binary cannot provide the verified helper. The rest of MKVCraft works without it.
 2. As your normal desktop user, run the helper check below. It verifies the executable and runs the diagnostic version command without opening a drive. Substitute `mkvcraft-personal` for the Personal edition. Use the full path under `~/.local/bin` if needed.
@@ -80,7 +80,7 @@ mkvcraft --drive-info
 
 ### If the 2.1.0 Linux diagnostic crashes
 
-The native 2.1.0 version check can pass while the drive query exits with SIGSEGV. Keep the system installation. Under the publisher’s terms, download the [original 2.0.0 Linux binary archive](https://download.makemkv.com/download/old/makemkv-bin-2.0.0.tar.gz) separately and compare it with the [publisher’s SHA-256 list](https://download.makemkv.com/download/makemkv-sha-2.0.0.txt). Run these commands from the download directory as your desktop user.
+The native 2.1.0 version check can pass while the drive query exits with SIGSEGV. Keep the system installation. Packages from 0.4.18 include the publisher's unmodified 2.0.0 archive under `share/mkvcraft`. MKVCraft then installs the helper for your account on the first crash. You can also run `mkvcraft --install-libredrive-helper` without a path. The MakeMKV licence allows redistribution in original form and is inside the archive. For an older package or a source build, under the publisher’s terms, download the [original 2.0.0 Linux binary archive](https://download.makemkv.com/download/old/makemkv-bin-2.0.0.tar.gz) separately and compare it with the [publisher’s SHA-256 list](https://download.makemkv.com/download/makemkv-sha-2.0.0.txt). Run these commands from the download directory as your desktop user.
 
 ```sh
 mkvcraft --install-libredrive-helper makemkv-bin-2.0.0.tar.gz
@@ -88,7 +88,7 @@ mkvcraft --check-libredrive
 mkvcraft --drive-info
 ```
 
-Use `mkvcraft-personal` for Personal. Both editions share the same per-user diagnostic. MKVCraft checks the archive and extracts only the pinned amd64 executable into `~/.local/share/MKVCraft/helpers/2.0.0/makemkvcon`. It checks ownership, permissions and SHA-256 before use. Move that file out of the directory to return to the system helper. Neither executable is bundled. The compatibility helper returned the full LibreDrive report on a Pioneer drive with an empty tray. This check cannot confirm UHD playback or qualify a firmware update.
+Use `mkvcraft-personal` for Personal. Both editions share the same per-user diagnostic. MKVCraft checks the archive and extracts only the pinned amd64 executable into `~/.local/share/MKVCraft/helpers/2.0.0/makemkvcon`. It checks ownership, permissions and SHA-256 before use. Move that file out of the directory to return to the system helper. Only the unmodified archive is bundled. The system MakeMKV installation is still required for its libraries. The compatibility helper returned the full LibreDrive report on a Pioneer drive with an empty tray. This check cannot confirm UHD playback or qualify a firmware update.
 
 The app uses the [read-only Linux information command](https://forum.makemkv.com/forum/viewtopic.php?f=19&p=92705) with a detected device and a 15-second timeout. No firmware operation is authorized by this report. For maintenance, verify the [publisher's checksums](https://download.makemkv.com/download/makemkv-sha-2.1.0.txt) before inspecting any new binary. The 2.1.0 archive SHA-256 is `4f8b9d23bca6721193faf65be88acfa02513a7a683cb4deaf87cf17170c51b79`. The extracted `bin/amd64/makemkvcon` SHA-256 is `bad11071a3600d7029276933c96c18b0731318ef6ce770fed7cf36c3c21df6dc`. Review future versions separately. Never trust a new hash just because an installed file reports it.
 
@@ -125,7 +125,7 @@ For a Wayland-only check, launch `env -u DISPLAY "$HOME/.local/bin/mkvcraft"` in
 
 ## If you have only GitHub
 
-For per-user public setup, keep the matching DEB and SHA256SUMS together in `installers/Linux/0.4.17/`. Add `--edition public` to both commands and omit `--verify-library`. If the packages are unavailable, [build from source](MAINTENANCE.md).
+For per-user public setup, keep the matching DEB and SHA256SUMS together in `installers/Linux/0.4.18/`. Add `--edition public` to both commands and omit `--verify-library`. If the packages are unavailable, [build from source](MAINTENANCE.md).
 
 If you moved an existing database from Windows, follow [Disc keys and KEYDB.cfg setup](keys/README.md) to select its Linux path.
 

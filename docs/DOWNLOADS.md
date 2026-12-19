@@ -4,12 +4,12 @@
 
 ## Choose one application package
 
-Open [v0.4.17 for Linux, Windows and Apple Silicon](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.17). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
+Open [v0.4.18 for Linux, Windows and Apple Silicon](https://github.com/SoloSaftis/MKVCraft/releases/tag/v0.4.18). Under **Assets**, select one package and the matching **SHA256SUMS.txt**. The automatic source archives are for developers. Standalone icon files are optional.
 
 | Computer | Package | How to start |
 | --- | --- | --- |
 | macOS 14+ on Apple Silicon | Preview ZIP | Extract the ad hoc signed app. Physical drive testing is pending. |
-| Windows x64, portable | Portable ZIP | Extract into a new folder and open MKVCraft.exe. Preferences use your profile. |
+| Windows x64, portable | Portable ZIP | Extract into a new folder and open MKVCraft.exe. Preferences use your profile. For LibreDrive status, also run the included Setup_MakeMKV_v2.1.0.exe. |
 | Debian or Ubuntu x86-64 | amd64.deb | Use apt with the local package. |
 | Fedora or compatible x86-64 | x86_64.rpm | Use dnf with the local package. |
 | Arch or CachyOS x86-64 | .pkg.tar.zst | Use pacman with the local package. |
@@ -23,7 +23,7 @@ The packages are unsigned. Check the GitHub owner and release tag first. Compare
 **Windows PowerShell** in your download directory, substituting the downloaded filename
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-Public-0.4.17-Windows-x64-Portable.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\MKVCraft-Public-0.4.18-Windows-x64-Portable.zip
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
@@ -43,8 +43,8 @@ An unprotected video file requires no drive update, AI account, key database or 
 
 | Task | Source | How to use it |
 | --- | --- | --- |
-| Read a Linux LibreDrive report in 0.4.3 or later | [Native MakeMKV on Linux](https://forum.makemkv.com/forum/viewtopic.php?f=3&t=224) | Install the original x86-64 2.1.0 executable and libraries separately. Follow the [live verification steps](LINUX.md#live-libredrive-verification). |
-| Read a Windows LibreDrive report | [MakeMKV](https://www.makemkv.com/download/) | Install the Windows edition from the publisher. MKVCraft checks the installed sdftool64.exe in the standard location against a pinned hash. An absent or different version leaves the report unavailable. |
+| Read a Linux LibreDrive report in 0.4.3 or later | [Native MakeMKV on Linux](https://forum.makemkv.com/forum/viewtopic.php?f=3&t=224) | Install the original x86-64 2.1.0 executable and libraries separately. Follow the [live verification steps](LINUX.md#live-libredrive-verification). From 0.4.18 the packages include the publisher's unmodified 2.0.0 archive for the compatibility helper. |
+| Read a Windows LibreDrive report | [MakeMKV](https://www.makemkv.com/download/) | Install MakeMKV 2.1.0. From 0.4.18 the portable ZIP includes the publisher's unmodified Setup_MakeMKV_v2.1.0.exe (SHA-256 `909a02f46f5189d548573b13b12131e2343d02ceeba06f456b2dbf09abafe3dc`). MKVCraft checks the installed sdftool.exe in the standard location against a pinned hash. MakeMKV 2.0.0 renamed that tool, so earlier MKVCraft versions cannot find it. The older sdftool64.exe pin still works. An absent or different version leaves the report unavailable. Not yet tested with a physical drive on Windows. |
 | Check drive support | [MakeMKV SDF guidance](https://forum.makemkv.com/forum/viewtopic.php?f=19&t=39869) and [supported revisions](https://forum.makemkv.com/forum/viewtopic.php?p=79712#p79712) | Let MakeMKV update its drive data. A working drive needs no firmware change. LibreDrive alone does not establish UHD capability. |
 | [Disc keys](keys/README.md) | Your own authorized [KEYDB.cfg file or folder](keys/README.md#2-select-the-file) | Set the path in **Disc keys**. The optional update check compares the published FindVUK date. No keys are supplied. See [database troubleshooting](keys/README.md#troubleshooting). |
 | Run local chat | [Ollama on Windows](https://ollama.com/download/windows), [Ollama on Linux](https://ollama.com/download/linux) or [LM Studio](https://lmstudio.ai/download) | Choose one server. Obtain a compatible chat model through its model manager under the model license. Load it, start the service, select **Settings → AI**, pick the preset and choose **Load models**. |

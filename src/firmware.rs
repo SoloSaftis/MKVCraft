@@ -18,6 +18,10 @@ const FIND: &str = "https://freemkv.org/firmware/find/";
 pub const PERSONAL: bool = false;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const SDF_SHA: &str = "2d00c35334f203164562bdb1c1f9d1776431ca2b64a0c5c73f1610e3b91ccf63";
+// Unmodified sdftool.exe installed by the publisher's Setup_MakeMKV_v2.1.0.exe.
+// MakeMKV 2.0.0 renamed the 64-bit tool. See docs/DOWNLOADS.md for provenance.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const SDF_210_SHA: &str = "2cc7a2da9e39292faaf6710ff4f603436caee42044575882dba6f9ec22c9b3c9";
 const MAX: u64 = 16 << 20;
 pub static DEVICE: Mutex<()> = Mutex::new(());
 type Result<T> = std::result::Result<T, String>;
@@ -507,11 +511,17 @@ pub fn libre(d: &Drive) -> Result<Libre> {
                 .into(),
         );
     }
-    let exe = Path::new(r"C:\Program Files (x86)\MakeMKV\sdftool64.exe");
-    let _lock = pin(exe, SDF_SHA, MAX).map_err(|_| {
-        "The installed drive information tool is missing or its version is unverified."
-    })?;
-    let mut c = command(exe);
+    let folder = Path::new(r"C:\Program Files (x86)\MakeMKV");
+    let (exe, _lock) = [("sdftool.exe", SDF_210_SHA), ("sdftool64.exe", SDF_SHA)]
+        .iter()
+        .find_map(|(name, hash)| {
+            let path = folder.join(name);
+            pin(&path, hash, MAX).ok().map(|lock| (path, lock))
+        })
+        .ok_or(
+            "The installed drive information tool is missing or its version is unverified. Install MakeMKV 2.1.0 with the included Setup_MakeMKV_v2.1.0.exe.",
+        )?;
+    let mut c = command(&exe);
     c.args(["-d", &d.letter, "--info"]);
     parse_info(&read_command(c, 15)?)
 }

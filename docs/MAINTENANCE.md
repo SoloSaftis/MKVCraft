@@ -60,6 +60,20 @@ Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 
 Use the packaging script's fresh build for release checks. It verifies edition and version, exercises offline diagnostics and checks the installer payloads. Public output goes to `installers`. Personal output goes to `Local/My Versions/Windows`. Verify the hashes and test CurrentUser and AllUsers installs separately in clean environments. Check the blue disc icon, Start entry, portable launch, upgrade and uninstall. Keep signed and unsigned artifacts clearly identified.
 
+### Windows portable ZIP from Linux
+
+The 0.4.17 and 0.4.18 portable ZIPs were cross-compiled on Linux with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) on `PATH` and `rustup target add x86_64-pc-windows-gnullvm`. Remap the home and source folders so no local path is embedded. Run the self-test under Wine and test on Windows before relying on it. `packaging/bundle.py` adds the publisher's unmodified `Setup_MakeMKV_v2.1.0.exe` from `packaging/vendor` after checking its pinned hash.
+
+```sh
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/build/mkvcraft" \
+  cargo build --release --locked --target x86_64-pc-windows-gnullvm
+python3 packaging/bundle.py windows target/x86_64-pc-windows-gnullvm/release/MKVCraft.exe \
+  packaging/vendor/Setup_MakeMKV_v2.1.0.exe MKVCraft-Public-0.4.18-Windows-x64-Portable.zip
+```
+
+Use the same remap flags for Linux release builds.
+
 ### Linux
 
 Use the Linux source tree itself, preserving case. Run the following in each chosen source root. Keep a separate Cargo target directory per edition. Copied build caches can make an integration test launch another edition’s executable. Confirm the MCP tool list and embedded package count before packaging. Use a clean shell without Windows build flags.
@@ -71,7 +85,7 @@ cargo build --locked --release --all-features
 python3 packaging/linux.py
 ```
 
-Public output goes to `installers/Linux` and Personal to `Local/My Versions/Linux`. Verify `sha256sum -c SHA256SUMS` from the output folder. Inspect each package's contents and compare the installed executable to the release build. Test desktop launch and removal on each supported distribution. Run [per-user setup](LINUX.md) from the public checkout. The setup helper expects specific versions and package layouts. Review those constants and tests when versions change.
+Place the publisher's original `makemkv-bin-2.0.0.tar.gz` in the ignored `packaging/vendor` first. The script checks its pinned SHA-256 and ships it unmodified under `usr/share/mkvcraft`. Set `MKVCRAFT_PKGREL` for a rebuild of the same version. Public output goes to `installers/Linux` and Personal to `Local/My Versions/Linux`. Verify `sha256sum -c SHA256SUMS` from the output folder. Inspect each package's contents and compare the installed executable to the release build. Test desktop launch and removal on each supported distribution. Run [per-user setup](LINUX.md) from the public checkout. The setup helper expects specific versions and package layouts. Review those constants and tests when versions change.
 
 ## Personal edition
 

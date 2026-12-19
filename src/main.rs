@@ -121,23 +121,26 @@ fn command_line(args: &[String]) -> Option<i32> {
         .first()
         .is_some_and(|s| s == "--install-libredrive-helper")
     {
-        if args.len() != 2 {
+        if args.len() > 2 {
             return Some(2);
         }
-        return Some(
-            match linux_libre::install_compat(std::path::Path::new(&args[1])) {
-                Ok(()) => {
-                    println!(
-                        "Verified the private MakeMKV 2.0.0 diagnostic. System MakeMKV unchanged."
-                    );
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            },
-        );
+        // Without a path, use the publisher's archive shipped with this package.
+        let installed = match args.get(1) {
+            Some(path) => linux_libre::install_compat(std::path::Path::new(path)),
+            None => linux_libre::install_bundled(),
+        };
+        return Some(match installed {
+            Ok(()) => {
+                println!(
+                    "Verified the private MakeMKV 2.0.0 diagnostic. System MakeMKV unchanged."
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
     }
     #[cfg(target_os = "macos")]
     if args.first().is_some_and(|s| s == "--check-libredrive") {
