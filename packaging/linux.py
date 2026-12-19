@@ -18,7 +18,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "packaging"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf8"))["package"]["version"]
-REL = VERSION + "-1"
+# Package revision for a rebuild of the same application version.
+PKGREL = os.environ.get("MKVCRAFT_PKGREL", "1")
+if not (PKGREL.isascii() and PKGREL.isdigit() and 0 < int(PKGREL) < 100):
+    raise SystemExit("MKVCRAFT_PKGREL must be a number from 1 to 99.")
+REL = VERSION + "-" + PKGREL
 DESCRIPTION = "Back up Blu-ray discs and save selected titles as MKV files"
 MAINTAINER = "MKVCraft project <builder@localhost>"
 BIN = "usr/bin/mkvcraft"
@@ -177,7 +181,7 @@ def rpm(files, stamp):
     raw = cpio(files, stamp)
     payload = gzip.compress(raw, compresslevel=9, mtime=0)
     header = rpm_header(63, {
-        100: (8, ["C"]), 1000: (6, "mkvcraft"), 1001: (6, VERSION), 1002: (6, "1"),
+        100: (8, ["C"]), 1000: (6, "mkvcraft"), 1001: (6, VERSION), 1002: (6, PKGREL),
         1004: (9, DESCRIPTION), 1005: (9, DESCRIPTION + "."),
         1006: (4, stamp), 1007: (6, "localhost"), 1009: (4, sum(sizes)),
         1014: (6, "LicenseRef-All-Rights-Reserved"), 1015: (6, "MKVCraft"),
