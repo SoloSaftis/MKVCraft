@@ -74,6 +74,7 @@ mkvcraft --drive-info
 ```
 
 - **No drive** — check that the computer exposes the optical drive as `/dev/sr0` or another numbered `sr` device. A mounted folder or virtual machine without optical device access is insufficient.
+- **MakeMKV lists no drive although `/dev/sr0` exists** — MakeMKV needs the SCSI generic device. Run `ls /dev/sg*`. If nothing is listed, an administrator can load the kernel module with `sudo modprobe sg` and keep it across restarts with `echo sg | sudo tee /etc/modules-load.d/sg.conf`. Seen on CachyOS with a USB Pioneer drive. Normal desktop access rules then apply to the new device. Leave its permissions unchanged.
 - **No verified helper** — check the installation, version and shared libraries. The helper must be a regular root-owned executable in `/usr/bin` or `/usr/local/bin`. It must not be setuid, setgid or writable by group or others. Avoid running the desktop as root, changing device permissions globally or bypassing the hash check.
 - **Status unknown** — check normal user access to the optical and corresponding SCSI generic devices. Open MakeMKV and check its drive data, then close it and refresh. An identification-only block, missing drive-specific data, a changed device or a conflicting revision cannot verify status. If the check fails, share only the error and software versions. Keep raw diagnostic output, identifiers and keys private.
 
@@ -90,6 +91,17 @@ mkvcraft --drive-info
 Use `mkvcraft-personal` for Personal. Both editions share the same per-user diagnostic. MKVCraft checks the archive and extracts only the pinned amd64 executable into `~/.local/share/MKVCraft/helpers/2.0.0/makemkvcon`. It checks ownership, permissions and SHA-256 before use. Move that file out of the directory to return to the system helper. Neither executable is bundled. The compatibility helper returned the full LibreDrive report on a Pioneer drive with an empty tray. This check cannot confirm UHD playback or qualify a firmware update.
 
 The app uses the [read-only Linux information command](https://forum.makemkv.com/forum/viewtopic.php?f=19&p=92705) with a detected device and a 15-second timeout. No firmware operation is authorized by this report. For maintenance, verify the [publisher's checksums](https://download.makemkv.com/download/makemkv-sha-2.1.0.txt) before inspecting any new binary. The 2.1.0 archive SHA-256 is `4f8b9d23bca6721193faf65be88acfa02513a7a683cb4deaf87cf17170c51b79`. The extracted `bin/amd64/makemkvcon` SHA-256 is `bad11071a3600d7029276933c96c18b0731318ef6ce770fed7cf36c3c21df6dc`. Review future versions separately. Never trust a new hash just because an installed file reports it.
+
+### Building MakeMKV 2.1.1 libraries against FFmpeg 9
+
+The makemkv-oss 2.1.1 sources stop compiling against FFmpeg 8 and later because `AVCodec` lost its sample rate, sample format and channel layout fields. The reviewed [patch](../packaging/makemkv-oss-2.1.1-ffmpeg9.patch) switches `libffabi/src/ffabi.c` to `avcodec_get_supported_config`. Apply it from the extracted source directory before the publisher's usual configure step.
+
+```sh
+cd makemkv-oss-2.1.1
+patch -p1 < ../MKVCraft/packaging/makemkv-oss-2.1.1-ffmpeg9.patch
+```
+
+A static FFmpeg 9.1 with libfdk-aac also needs `nasm` and `--enable-nonfree`. That build is for your own PC and cannot be redistributed. The patched libraries built and started with the original 2.1.0 binary on CachyOS. The drive was listed. Audio encoding through the patched code is untested. Keep the binary original. The helper check depends on its hash.
 
 ## Verify on this PC
 
