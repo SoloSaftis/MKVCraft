@@ -49,6 +49,7 @@
 !/packaging/craft-anything-MIT.txt
 !/packaging/Windows.ps1
 !/packaging/linux.py
+!/packaging/makemkv-oss-2.1.1-ffmpeg9.patch
 !/packaging/macos.py
 !/packaging/setup_linux.py
 !/packaging/mkvcraft.desktop

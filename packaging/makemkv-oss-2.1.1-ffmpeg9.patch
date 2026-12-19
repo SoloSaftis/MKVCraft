@@ -1,0 +1,87 @@
+--- a/libffabi/src/ffabi.c
++++ b/libffabi/src/ffabi.c
+@@ -526,6 +526,19 @@
+     return 0;
+ }
+ 
++
++/* ffmpeg >= 8 removed AVCodec.ch_layouts/supported_samplerates/sample_fmts */
++static const void* ffabi_codec_cfg(const AVCodec* codec, enum AVCodecConfig cfg)
++{
++    const void* out = NULL;
++    int n = 0;
++    if (avcodec_get_supported_config(NULL, codec, cfg, 0, &out, &n) < 0) return NULL;
++    return out;
++}
++#define FFABI_CH_LAYOUTS(c)   ((const AVChannelLayout*)ffabi_codec_cfg((c), AV_CODEC_CONFIG_CHANNEL_LAYOUT))
++#define FFABI_SAMPLE_RATES(c) ((const int*)ffabi_codec_cfg((c), AV_CODEC_CONFIG_SAMPLE_RATE))
++#define FFABI_SAMPLE_FMTS(c)  ((const enum AVSampleFormat*)ffabi_codec_cfg((c), AV_CODEC_CONFIG_SAMPLE_FORMAT))
++
+ #ifndef FFABI_HAVE_OLD_CHANNEL_LAYOUT
+ static int set_codec_info_extended(FFM_CodecInfo* info, const AVCodec* codec)
+ {
+@@ -535,12 +548,13 @@
+     unsigned int count_ch_layouts_out = 0;
+     uint64_t*   channel_layouts;
+     unsigned int i;
++    const AVChannelLayout* ch_layouts = FFABI_CH_LAYOUTS(codec);
+ 
+     len = strlen(codec->name);
+     if (len >= FFM_CODEC_INFO_NAME_MAX_LENGTH) return -1;
+ 
+-    if (NULL != codec->ch_layouts) {
+-        while (0 != codec->ch_layouts[count_ch_layouts_in].nb_channels)
++    if (NULL != ch_layouts) {
++        while (0 != ch_layouts[count_ch_layouts_in].nb_channels)
+         {
+             count_ch_layouts_in++;
+         }
+@@ -558,8 +572,8 @@
+ 
+     for (i = 0; i < count_ch_layouts_in; i++)
+     {
+-        if (AV_CHANNEL_ORDER_NATIVE != codec->ch_layouts[i].order) continue;
+-        channel_layouts[count_ch_layouts_out++] = codec->ch_layouts[i].u.mask;
++        if (AV_CHANNEL_ORDER_NATIVE != ch_layouts[i].order) continue;
++        channel_layouts[count_ch_layouts_out++] = ch_layouts[i].u.mask;
+     }
+     channel_layouts[count_ch_layouts_out] = 0;
+ 
+@@ -571,6 +585,7 @@
+ {
+     AVCodec* codec;
+     int i;
++    const enum AVSampleFormat* sample_fmts;
+ 
+     memset(info, 0, sizeof(*info));
+ 
+@@ -586,11 +601,11 @@
+ 
+     info->name = codec->name;
+     info->long_name = codec->long_name;
+-    info->sample_rates = codec->supported_samplerates;
++    info->sample_rates = FFABI_SAMPLE_RATES(codec);
+ #ifdef FFABI_HAVE_OLD_CHANNEL_LAYOUT
+     info->channel_layouts = codec->channel_layouts;
+ #else
+-    if (NULL == codec->ch_layouts) {
++    if (NULL == FFABI_CH_LAYOUTS(codec)) {
+         info->channel_layouts = NULL;
+     } else {
+         if (set_codec_info_extended(info, codec)) {
+@@ -609,11 +624,12 @@
+             info->profiles_count = i+1;
+         }
+     }
+-    if (codec->sample_fmts) {
++    sample_fmts = FFABI_SAMPLE_FMTS(codec);
++    if (sample_fmts) {
+         for (i=0;i<16;i++) {
+-            if (codec->sample_fmts[i]==AV_SAMPLE_FMT_NONE)
++            if (sample_fmts[i]==AV_SAMPLE_FMT_NONE)
+                 break;
+-            info->sample_formats[i]=(uint8_t)back_translate_sample_fmt(codec->sample_fmts[i]);
++            info->sample_formats[i]=(uint8_t)back_translate_sample_fmt(sample_fmts[i]);
+             info->sample_formats_count = i+1;
+         }
+     }
