@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 autoexamples = false
 description = "Back up Blu-ray discs and save titles as MKV with local key database support"
+license = "MIT"
 
 [[bin]]
 name = "MKVCraft"

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Optical drive firmware inspection and guarded device operations for MKVCraft"
+license = "MIT"
 
 [dependencies]
 pioneer-optical = { version = "=3.0.5", features = ["drive", "envelope"] }

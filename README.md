@@ -323,3 +323,7 @@ Some discs share menu references with other episodes. The checked Game of Throne
 In **Video Optimizer → Season Movie**, choose **VLC playlist · skip repeated intros**. Add 2–64 finished MKVs from the same folder in playback order. Choose **Find repeated intros**, review the ranges and choose **No intro** for any episode that should play in full. Save the new `.m3u8` beside the episodes.
 
 The first episode plays in full. For later episodes, VLC plays any cold open and then resumes at the end of the opening. A brief pause can occur as VLC reopens a file. The playlist uses VLC playback options. Other players may ignore them and play a split episode twice. Keep the playlist with the original filenames when moving the season. Each MKV keeps its original tracks and chapters. This saves rewriting the video and leaves the original file sizes unchanged.
+
+## License
+
+MKVCraft is free and open source under the [MIT License](LICENSE). Third-party parts keep their own licences: see [THIRD-PARTY.txt](THIRD-PARTY.txt), or **Help → About → Third-party notices** in the app. Firmware images, disc keys and helper programs from other makers are not covered by it and are not distributed here.
