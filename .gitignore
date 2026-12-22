@@ -62,6 +62,10 @@
 !/docs/
 /docs/*
 !/docs/DOWNLOADS.md
+!/docs/index.html
+!/docs/style.css
+!/docs/.nojekyll
+!/docs/icon.svg
 !/docs/keys/
 /docs/keys/*
 !/docs/keys/README.md

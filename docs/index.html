@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MKVCraft: back up Blu-ray discs and save titles as MKV without re-encoding</title>
+<meta name="description" content="MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#"><img src="icon.svg" alt="" width="28" height="28">MKVCraft</a>
+  <nav aria-label="On this page">
+    <a href="#what">What it does</a>
+    <a href="#private">Privacy</a>
+    <a href="#start">Get it</a>
+    <a href="https://github.com/SoloSaftis/MKVCraft">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="kicker">Version 0.4.18 · Windows · Linux · source on GitHub</p>
+    <h1>Back up your Blu-ray discs.<br>Save the titles as MKV, untouched.</h1>
+    <p class="lead">MKVCraft is a Windows and Linux desktop app for backing up Blu-ray discs and saving selected titles as MKV files without re-encoding. It reads compatible 4K discs, disc folders and images, and uses the title and cover stored on the disc when available.</p>
+    <p class="actions">
+      <a class="button main" href="https://github.com/SoloSaftis/MKVCraft/releases/latest">Download</a>
+      <a class="button" href="https://github.com/SoloSaftis/MKVCraft">See the source</a>
+    </p>
+    <p class="muted"><b>For educational purposes only.</b> Use only media and software you are authorized to use.</p>
+    <figure class="shot">
+      <img src="screenshots/titles.png" width="1820" height="1225" alt="MKVCraft in dark mode: a 1080p video title with English and Norwegian audio tracks ticked, the output folder, a Save ticked titles button and the title's info.">
+      <figcaption>A synthetic test video with two audio tracks, ready to save as MKV.</figcaption>
+    </figure>
+  </section>
+
+  <section id="what" class="band">
+    <h2>What it does</h2>
+    <div class="grid">
+      <article>
+        <h3>Save titles as MKV</h3>
+        <p>Tick the titles, audio tracks and subtitles you want, choose a destination and select Save titles. The video is copied, not re-encoded. Use Back up for a folder copy of the whole disc.</p>
+      </article>
+      <article>
+        <h3>Finds the main movie</h3>
+        <p>The Main label marks the likely feature, and Main movie only ticks just that title. Alternate cuts and extras stay available, and you can lower the minimum title length to keep short extras.</p>
+      </article>
+      <article>
+        <h3>TV series on disc</h3>
+        <p>On recognised season discs, review the episode order against the disc menu before saving. An optional online lookup can suggest names from TVmaze and Wikidata; it is off by default and never changes your track choices.</p>
+      </article>
+      <article>
+        <h3>Careful with your files</h3>
+        <p>The app asks before replacing an existing file, and adds a suffix when two titles would get the same name. Check the saved files and their playback before you put the original away.</p>
+      </article>
+      <article>
+        <h3>Video Optimizer preview</h3>
+        <p>Convert a finished MKV to AV1 or HEVC to save space, using a graphics-chip encoder where available, compare a sample scene first, and get a size and time estimate. It needs FFmpeg, it is lossy, and it never replaces the original.</p>
+      </article>
+      <article>
+        <h3>Drive benchmark and AI help</h3>
+        <p>Measure your drive's read speed in its own window. Ask questions in an optional chat with a model you choose, local through Ollama or LM Studio or hosted, or connect an AI client with every optional permission off to start.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="private" class="split">
+    <div>
+      <h2>Your discs stay yours</h2>
+      <p>MKVCraft runs on your own computer and saves its settings in your user profile. Its online features are optional.</p>
+    </div>
+    <ul class="checks">
+      <li>Online title lookup is off by default. Only the desktop app performs it, and results never change your track selection or the playlist order.</li>
+      <li>Chat sends a short instruction and the conversation only to the provider you chose. Pasted API keys last only for the session. Chat does not inspect discs, attach logs or run commands.</li>
+      <li>The AI client connection runs over standard input and output, with no listening port, and only gets the folders and permissions you grant.</li>
+      <li>The benchmark history contains no file paths, disc labels or serial numbers.</li>
+    </ul>
+  </section>
+
+  <section id="start" class="band">
+    <h2>Get it</h2>
+    <ol class="steps">
+      <li><b>Download</b> one package and <code>SHA256SUMS.txt</code> from the <a href="https://github.com/SoloSaftis/MKVCraft/releases/latest">latest release</a>, and check it. The packages are unsigned; see <a href="https://github.com/SoloSaftis/MKVCraft/blob/main/docs/DOWNLOADS.md#verify-your-download">how to verify your download</a>.</li>
+      <li><b>Install it.</b> On Linux (x86-64, glibc 2.35 or newer), use <code>sudo apt install ./</code>, <code>sudo dnf install ./</code> or <code>sudo pacman -U ./</code> with the package. On Windows, extract the portable ZIP into a new folder and open <code>MKVCraft.exe</code>.</li>
+      <li><b>Try a short clip first.</b> Open a short <code>.ts</code> or <code>.m2ts</code> file you control, choose a fresh output folder, select a title and save.</li>
+      <li><b>Check the result.</b> Play the saved file and check its length, audio and subtitles before you put the source away.</li>
+    </ol>
+    <p class="muted">Launch MKVCraft from your normal account, never as root. On Linux, if opening a disc is refused, mount it in your file manager and choose Open disc folder. The <a href="https://github.com/SoloSaftis/MKVCraft/blob/main/docs/DOWNLOADS.md">downloads and first run guide</a> and the <a href="https://github.com/SoloSaftis/MKVCraft/blob/main/docs/LINUX.md">Linux setup guide</a> cover more. An Apple Silicon preview is also on the release page; physical drive testing on it is still pending.</p>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>Licence</h2>
+      <p>The source is public on GitHub. The repository does not state a licence for MKVCraft's own code yet. Third-party parts keep their own licences, listed in the notices file and in the app under Help → About → Third-party notices.</p>
+    </div>
+    <p class="actions end"><a class="button" href="https://github.com/SoloSaftis/MKVCraft/blob/main/THIRD-PARTY.txt">Third-party notices</a></p>
+  </section>
+</main>
+
+<footer>
+  <p>MKVCraft by SoloSaftis · <a href="https://github.com/SoloSaftis/MKVCraft">GitHub</a> · <a href="https://github.com/SoloSaftis/MKVCraft/issues">Report a problem</a></p>
+  <p class="muted">Blu-ray, Windows, Ollama, LM Studio, FFmpeg, TVmaze and Wikidata are names of their makers; MKVCraft is not made by them. MKVCraft is independent of drive manufacturers and external tool providers.</p>
+</footer>
+</body>
+</html>
